@@ -1,0 +1,3388 @@
+import crypto from 'crypto';
+import express, { Express, Request, Response, NextFunction } from 'express';
+import nodemailer from 'nodemailer';
+import { initializeApp, getApps, getApp, cert, ServiceAccount } from 'firebase-admin/app';
+import { getAuth, DecodedIdToken } from 'firebase-admin/auth';
+import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { getStorage } from 'firebase-admin/storage';
+import {
+  ACHIEVEMENTS_CATALOG,
+  addCrtExact,
+  buildMiningProgression,
+  computeServerAuthoritativeSettlement,
+  DAILY_RESET_TIMEZONE,
+  DAILY_TAP_LIMIT,
+  DEFAULT_AVATAR_ID,
+  getAfricaLagosDateKey,
+  getCountryByCode,
+  getDailyRewardForDay,
+  getVerificationBadgeForCount,
+  getYesterdayAfricaLagosDateKey,
+  isValidAvatarId,
+  isValidSupportCategory,
+  MARKET_ASSET_IDS,
+  MAX_COMMUNITY_IMAGES_PER_DAY,
+  MiningTier,
+  percentOfCrtExact,
+  REFERRAL_COMMISSION_RATE,
+  resolvePublicReferralBaseUrl,
+  TAP_COOLDOWN_MS,
+  TAP_REWARD_CRT,
+  TASKS_CATALOG,
+  TIER_CONFIG,
+  VerificationBadgeTier,
+} from '../shared/constants';
+
+export const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID?.trim() || 'coins-rise';
+export const STORAGE_BUCKET =
+  process.env.FIREBASE_STORAGE_BUCKET?.trim() || 'coins-rise.firebasestorage.app';
+const MIN_AUTO_MINING_QUALIFY_CRT = 0.000000010; // >= 5 seconds active Plus 2 mining
+
+let firebaseCredentialMode: 'service-account' | 'adc' | 'error' = 'adc';
+let firebaseCredentialNotice = '';
+
+function parseServiceAccountFromEnv(): ServiceAccount | null {
+  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (rawJson) {
+    try {
+      const decoded = rawJson.startsWith('{')
+        ? rawJson
+        : Buffer.from(rawJson, 'base64').toString('utf8');
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed.client_email === 'string' && typeof parsed.private_key === 'string') {
+        return {
+          projectId: parsed.project_id || FIREBASE_PROJECT_ID,
+          clientEmail: parsed.client_email,
+          privateKey: parsed.private_key.replace(/\\n/g, '\n'),
+        };
+      }
+      firebaseCredentialNotice =
+        'FIREBASE_SERVICE_ACCOUNT_JSON is missing required client_email or private_key fields.';
+    } catch {
+      firebaseCredentialNotice =
+        'FIREBASE_SERVICE_ACCOUNT_JSON could not be parsed as valid JSON or base64 JSON.';
+    }
+    return null;
+  }
+
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
+  if (clientEmail && privateKey) {
+    return {
+      projectId: FIREBASE_PROJECT_ID,
+      clientEmail,
+      privateKey: privateKey.replace(/\\n/g, '\n'),
+    };
+  }
+  return null;
+}
+
+function getFirebaseServices() {
+  let adminApp;
+  if (getApps().length) {
+    adminApp = getApp();
+  } else {
+    const serviceAccount = parseServiceAccountFromEnv();
+    if (serviceAccount) {
+      firebaseCredentialMode = 'service-account';
+      adminApp = initializeApp({
+        credential: cert(serviceAccount),
+        projectId: serviceAccount.projectId || FIREBASE_PROJECT_ID,
+        storageBucket: STORAGE_BUCKET,
+      });
+    } else {
+      firebaseCredentialMode = firebaseCredentialNotice ? 'error' : 'adc';
+      adminApp = initializeApp({
+        projectId: FIREBASE_PROJECT_ID,
+        storageBucket: STORAGE_BUCKET,
+      });
+    }
+  }
+  return {
+    adminAuth: getAuth(adminApp),
+    adminDb: getFirestore(adminApp),
+    adminStorage: getStorage(adminApp),
+  };
+}
+
+interface AuthedRequest extends Request {
+  user?: DecodedIdToken;
+}
+
+// In-memory rate limit, recent chat spam tracker, & CoinGecko cache (bounded)
+const rateBuckets = new Map<string, number[]>();
+const idempotencySeen = new Map<string, number>();
+const recentChatTexts = new Map<string, { text: string; ts: number }>();
+const recentSupportTickets = new Map<string, { fingerprint: string; ts: number }>();
+
+interface CachedMarket {
+  fetchedAt: number;
+  assets: any[];
+}
+let marketCache: CachedMarket | null = null;
+
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const list = (rateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (list.length >= maxRequests) {
+    rateBuckets.set(key, list);
+    return false;
+  }
+  list.push(now);
+  rateBuckets.set(key, list);
+  return true;
+}
+
+function generateReferralCode(uid: string): string {
+  const hash = crypto.createHash('sha256').update(uid).digest('hex').toUpperCase();
+  return `CR${hash.slice(0, 8)}`;
+}
+
+function sanitizeText(input: unknown, maxLen: number): string {
+  if (typeof input !== 'string') return '';
+  return input.trim().slice(0, maxLen);
+}
+
+function sanitizeDocIdSegment(input: string, maxLen = 80): string {
+  return input.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, maxLen) || 'evt';
+}
+
+function toMs(val: unknown): number {
+  if (!val) return Date.now();
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof (val as any)?.toMillis === 'function') return (val as any).toMillis();
+  if (typeof val === 'string') {
+    const t = Date.parse(val);
+    return Number.isFinite(t) ? t : Date.now();
+  }
+  if (typeof val === 'number') return val;
+  return Date.now();
+}
+
+function calculateMiningSettlement(userData: FirebaseFirestore.DocumentData, nowMs: number) {
+  const miningStartedMs = toMs(userData.miningStartedAt);
+  const lastSettledMs = Math.max(miningStartedMs, toMs(userData.lastSettledAt));
+  return computeServerAuthoritativeSettlement({
+    currentTier: (userData.tier as MiningTier) || 'plus2',
+    miningStartedMs,
+    lastSettledMs,
+    plus5UnlockedAtMs: userData.plus5UnlockedAt ? toMs(userData.plus5UnlockedAt) : null,
+    nowMs,
+  });
+}
+
+function buildIntegrationStatus() {
+  const configuredPublicUrl =
+    process.env.PUBLIC_APP_URL?.trim() || process.env.VITE_PUBLIC_SITE_URL?.trim() || '';
+  const appUrl = process.env.APP_URL?.trim() || '';
+  const resolved = resolvePublicReferralBaseUrl(appUrl, configuredPublicUrl);
+  return {
+    coingeckoConfigured: Boolean(process.env.COINGECKO_API_KEY?.trim()),
+    openaiModerationConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+    paymentConfigured: Boolean(
+      process.env.PAYMENT_PROVIDER_KEY?.trim() && process.env.PAYMENT_WEBHOOK_SECRET?.trim()
+    ),
+    supportEmailConfigured: Boolean(
+      process.env.WEB3FORMS_ACCESS_KEY?.trim() ||
+        (process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) ||
+        process.env.RESEND_API_KEY?.trim()
+    ),
+    redemptionConfigured: false,
+    dailyResetTimezone: DAILY_RESET_TIMEZONE,
+    publicAppUrl: resolved.baseUrl,
+  };
+}
+
+function handleFirestoreAdminError(err: unknown, res: Response) {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('7 PERMISSION_DENIED') ||
+    msg.includes('Could not load the default credentials') ||
+    msg.includes('Missing or insufficient permissions') ||
+    msg.includes('Unable to detect a Project Id')
+  ) {
+    const isMissingCreds =
+      msg.includes('Could not load the default credentials') ||
+      msg.includes('Unable to detect a Project Id');
+    return res.status(503).json({
+      error: 'IAM_SETUP_REQUIRED',
+      projectId: FIREBASE_PROJECT_ID,
+      message: isMissingCreds
+        ? 'Backend Firebase Admin credentials are missing. Add FIREBASE_SERVICE_ACCOUNT_JSON in Render Environment Variables.'
+        : 'Server-side Firestore access requires granting the backend service account Firestore permissions on project coins-rise.',
+      details: firebaseCredentialNotice || msg,
+    });
+  }
+  console.error('Backend error:', err);
+  return res.status(500).json({ error: 'INTERNAL_ERROR', message: msg });
+}
+
+interface PreparedReferralCommission {
+  inviterUid: string;
+  referredUid: string;
+  inviterRef: FirebaseFirestore.DocumentReference;
+  referralRef: FirebaseFirestore.DocumentReference;
+  commissionLedgerRef: FirebaseFirestore.DocumentReference;
+  inviterData: FirebaseFirestore.DocumentData;
+  referralData: FirebaseFirestore.DocumentData;
+  commission: number;
+  eligibleAmount: number;
+  sourceEventId: string;
+  qualifiesReferral: boolean;
+  description: string;
+}
+
+const BANNED_PATTERNS = [
+  /\b(kill\s+yourself|kys|bomb\s+threat|doxx|ssn\s*[:=]|credit\s*card\s*number|i\s+will\s+hurt\s+you)\b/i,
+  /\b(send\s+seed\s+phrase|private\s+key\s+required|double\s+your\s+crypto|guaranteed\s+100x|free\s+airdrop\s+claim\s+now|dm\s+for\s+wallet\s+sync|connect\s+wallet\s+to\s+claim)\b/i,
+  /\b(official\s+coins\s*rise\s+(admin|support|moderator)|dm\s+me\s+for\s+payout|send\s+fee\s+to\s+unlock\s+withdraw)\b/i,
+  /\b(fuck|fucking|shit|bitch|asshole|bastard|cunt|whore|slut|dickhead|motherfucker|nigger|faggot|retard)\b/i,
+  /(https?:\/\/\S+){2,}|\b(bit\.ly|tinyurl\.com|t\.me\/\S*airdrop)\b/i,
+];
+
+async function moderateContentServer(text: string): Promise<{
+  status: 'approved' | 'rejected';
+  reason?: string;
+  usedOpenAi: boolean;
+}> {
+  for (const rx of BANNED_PATTERNS) {
+    if (rx.test(text)) {
+      return {
+        status: 'rejected',
+        reason: 'Blocked by Coins Rise safety policy (harassment, scam, or harmful content).',
+        usedOpenAi: false,
+      };
+    }
+  }
+
+  const openAiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!openAiKey) {
+    return { status: 'approved', usedOpenAi: false };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const resp = await fetch('https://api.openai.com/v1/moderations', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${openAiKey}`,
+      },
+      body: JSON.stringify({ model: 'omni-moderation-latest', input: text }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (!resp.ok) {
+      return { status: 'approved', usedOpenAi: false };
+    }
+    const json = (await resp.json()) as any;
+    const flagged = Boolean(json?.results?.[0]?.flagged);
+    if (flagged) {
+      return {
+        status: 'rejected',
+        reason: 'Flagged by Coins Rise community safety policy.',
+        usedOpenAi: true,
+      };
+    }
+    return { status: 'approved', usedOpenAi: true };
+  } catch {
+    return { status: 'approved', usedOpenAi: false };
+  }
+}
+
+function isAllowedCorsOrigin(origin: string): boolean {
+  const clean = origin.trim().replace(/\/+$/, '').toLowerCase();
+  if (!clean) return false;
+
+  const exactAllowed = new Set<string>([
+    'https://coins-rise.web.app',
+    'https://coins-rise.firebaseapp.com',
+  ]);
+
+  const envOrigins = [
+    process.env.PUBLIC_APP_URL,
+    process.env.VITE_PUBLIC_SITE_URL,
+    process.env.APP_URL,
+    ...(process.env.ALLOWED_ORIGINS || '').split(','),
+  ];
+  for (const candidate of envOrigins) {
+    const norm = String(candidate || '').trim().replace(/\/+$/, '').toLowerCase();
+    if (norm && /^https?:\/\//.test(norm)) {
+      exactAllowed.add(norm);
+    }
+  }
+
+  if (exactAllowed.has(clean)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/.test(clean)) return true;
+  if (/^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/.test(clean)) return true;
+  return false;
+}
+
+export function createApiApp(): Express {
+  const { adminAuth, adminDb, adminStorage } = getFirebaseServices();
+  const OWNER_ADMIN_EMAIL = (process.env.ADMIN_BOOTSTRAP_EMAIL?.trim() || '').toLowerCase();
+
+  const app = express();
+  app.set('trust proxy', 1);
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const reqOrigin = req.headers.origin;
+    if (typeof reqOrigin === 'string' && reqOrigin.length > 0) {
+      if (isAllowedCorsOrigin(reqOrigin)) {
+        res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type, X-Requested-With, Idempotency-Key'
+        );
+        res.setHeader('Access-Control-Max-Age', '86400');
+      } else if (req.method === 'OPTIONS') {
+        return res.status(403).json({
+          error: 'ORIGIN_NOT_ALLOWED',
+          message: 'Origin is not permitted by Coins Rise CORS policy.',
+        });
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    return next();
+  });
+
+  app.use(express.json({ limit: '512kb' }));
+
+  async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+    if (firebaseCredentialNotice && firebaseCredentialMode === 'error') {
+      return res.status(503).json({
+        error: 'IAM_SETUP_REQUIRED',
+        projectId: FIREBASE_PROJECT_ID,
+        message: 'Backend Firebase Admin credentials are misconfigured.',
+        details: firebaseCredentialNotice,
+      });
+    }
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Missing Bearer token.' });
+    }
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Empty auth token.' });
+    }
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      req.user = decoded;
+      return next();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid Firebase ID token.';
+      if (
+        msg.includes('Could not load the default credentials') ||
+        msg.includes('Unable to detect a Project Id')
+      ) {
+        return handleFirestoreAdminError(err, res);
+      }
+      return res.status(401).json({
+        error: 'INVALID_TOKEN',
+        message: msg,
+      });
+    }
+  }
+
+  async function isUserAdmin(decoded: DecodedIdToken | undefined, uid: string): Promise<boolean> {
+    if (!uid) return false;
+    if (
+      OWNER_ADMIN_EMAIL &&
+      decoded?.email_verified &&
+      decoded.email?.toLowerCase() === OWNER_ADMIN_EMAIL
+    ) {
+      try {
+        await adminDb.doc(`admins/${uid}`).set(
+          { uid, email: decoded.email, grantedAt: new Date().toISOString() },
+          { merge: true }
+        );
+      } catch {
+        // Ignore if IAM error handles downstream
+      }
+      return true;
+    }
+    const adminSnap = await adminDb.doc(`admins/${uid}`).get();
+    return adminSnap.exists;
+  }
+
+  async function deleteStorageUrlIfOwned(imageUrl?: string): Promise<void> {
+    if (!imageUrl || typeof imageUrl !== 'string') return;
+    const marker = '/o/';
+    const idx = imageUrl.indexOf(marker);
+    if (idx === -1) return;
+    try {
+      const encodedPath = imageUrl.slice(idx + marker.length).split('?')[0];
+      const objectPath = decodeURIComponent(encodedPath);
+      if (!objectPath.startsWith('communityUploads/')) return;
+      await adminStorage.bucket(STORAGE_BUCKET).file(objectPath).delete({ ignoreNotFound: true });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function hydrateMessageAuthors(messages: any[]): Promise<any[]> {
+    const uids = Array.from(
+      new Set(messages.map((m) => String(m.authorUid || '')).filter(Boolean))
+    );
+    if (uids.length === 0) return messages;
+    try {
+      const refs = uids.map((id) => adminDb.doc(`users/${id}`));
+      const snaps = await adminDb.getAll(...refs);
+      const map = new Map<string, any>();
+      snaps.forEach((s) => {
+        if (s.exists) map.set(s.id, s.data());
+      });
+      return messages.map((m) => {
+        const profile = map.get(m.authorUid);
+        if (!profile) return m;
+        const country = getCountryByCode(profile.countryCode);
+        return {
+          ...m,
+          authorName: profile.displayName || m.authorName,
+          authorTier: profile.tier || m.authorTier,
+          authorAvatarId: profile.avatarId || m.authorAvatarId || DEFAULT_AVATAR_ID,
+          authorCountryCode: profile.countryCode || m.authorCountryCode || '',
+          authorCountryFlag: country?.flag || m.authorCountryFlag || '',
+          authorVerificationBadge:
+            typeof profile.verificationBadgeTier === 'string'
+              ? profile.verificationBadgeTier
+              : m.authorVerificationBadge || '',
+        };
+      });
+    } catch {
+      return messages;
+    }
+  }
+
+  async function evaluateAchievementsTx(
+    tx: FirebaseFirestore.Transaction,
+    uid: string,
+    metrics: {
+      miningActions: number;
+      tapCount: number;
+      dailyStreak: number;
+      distinctVisitDays: number;
+      successfulReferrals: number;
+      approvedCommunityMessages: number;
+      tier: MiningTier;
+      crtBalance: number;
+    },
+    existingUnlockedIds: Set<string>,
+    nowIso: string
+  ): Promise<{ unlockedCount: number; verificationBadgeTier: VerificationBadgeTier }> {
+    let unlockedCount = 0;
+
+    for (const ach of ACHIEVEMENTS_CATALOG) {
+      let progress = 0;
+      switch (ach.metric) {
+        case 'miningActions':
+          progress = metrics.miningActions;
+          break;
+        case 'tapCount':
+          progress = metrics.tapCount;
+          break;
+        case 'dailyStreak':
+          progress = metrics.dailyStreak;
+          break;
+        case 'distinctVisitDays':
+          progress = metrics.distinctVisitDays;
+          break;
+        case 'successfulReferrals':
+          progress = metrics.successfulReferrals;
+          break;
+        case 'approvedCommunityMessages':
+          progress = metrics.approvedCommunityMessages;
+          break;
+        case 'plus10':
+          progress = metrics.tier === 'plus10' ? 1 : 0;
+          break;
+        case 'crtBalance':
+          progress = metrics.crtBalance;
+          break;
+      }
+
+      const alreadyUnlocked = existingUnlockedIds.has(ach.id);
+      const unlocked = alreadyUnlocked || progress >= ach.target;
+      if (unlocked) {
+        unlockedCount += 1;
+      }
+
+      const achRef = adminDb.doc(`users/${uid}/achievements/${ach.id}`);
+      if (unlocked && !alreadyUnlocked) {
+        tx.set(
+          achRef,
+          {
+            userId: uid,
+            achievementId: ach.id,
+            unlocked: true,
+            progress: Math.min(progress, ach.target),
+            target: ach.target,
+            rewardCrt: ach.rewardCrt,
+            rewardClaimed: false,
+            rewardStatus: 'eligible',
+            unlockedAt: nowIso,
+          },
+          { merge: true }
+        );
+      } else if (!alreadyUnlocked) {
+        tx.set(
+          achRef,
+          {
+            userId: uid,
+            achievementId: ach.id,
+            unlocked: false,
+            progress: Math.min(progress, ach.target),
+            target: ach.target,
+            rewardCrt: ach.rewardCrt,
+            rewardStatus: 'locked',
+          },
+          { merge: true }
+        );
+      }
+    }
+
+    return {
+      unlockedCount,
+      verificationBadgeTier: getVerificationBadgeForCount(unlockedCount),
+    };
+  }
+
+  /**
+   * Phase 1 (READ ONLY — MUST run BEFORE any tx.set/tx.update in the transaction):
+   * Reads direct inviter (single-level only), referral doc, and deterministic commission ledger doc.
+   */
+  async function readReferralCommissionStateTx(
+    tx: FirebaseFirestore.Transaction,
+    params: {
+      referredUid: string;
+      inviterUid: string;
+      eligibleAmount: number;
+      sourceEventId: string;
+      qualifiesReferral: boolean;
+      description: string;
+    }
+  ): Promise<PreparedReferralCommission | null> {
+    const { referredUid, inviterUid, eligibleAmount, sourceEventId, qualifiesReferral, description } = params;
+    if (!inviterUid || inviterUid === referredUid || eligibleAmount <= 0) return null;
+
+    const commission = percentOfCrtExact(eligibleAmount, Math.round(REFERRAL_COMMISSION_RATE * 10_000));
+    if (commission <= 0 && !qualifiesReferral) return null;
+
+    const safeEvent = sanitizeDocIdSegment(sourceEventId, 72);
+    const ledgerId = `ref_${sanitizeDocIdSegment(referredUid, 36)}_${safeEvent}`;
+    const inviterRef = adminDb.doc(`users/${inviterUid}`);
+    const referralRef = adminDb.doc(`users/${inviterUid}/referrals/${referredUid}`);
+    const commissionLedgerRef = adminDb.doc(`users/${inviterUid}/ledger/${ledgerId}`);
+
+    const [inviterSnap, referralSnap, ledgerSnap] = await Promise.all([
+      tx.get(inviterRef),
+      tx.get(referralRef),
+      tx.get(commissionLedgerRef),
+    ]);
+
+    if (!inviterSnap.exists || !referralSnap.exists) return null;
+    if (ledgerSnap.exists) return null; // Idempotent guard against duplicate commission payouts
+
+    const inviterData = inviterSnap.data()!;
+    const referralData = referralSnap.data()!;
+    if (referralData.status === 'reversed') return null;
+    if (inviterData.invitedBy === referredUid) return null; // Mutual loop guard
+
+    const wasQualified = referralData.status === 'qualified';
+    if (!wasQualified && !qualifiesReferral) {
+      return null; // Inviter receives 5% commission ONLY after referred user meets qualifying mining requirements
+    }
+
+    return {
+      inviterUid,
+      referredUid,
+      inviterRef,
+      referralRef,
+      commissionLedgerRef,
+      inviterData,
+      referralData,
+      commission,
+      eligibleAmount,
+      sourceEventId,
+      qualifiesReferral,
+      description,
+    };
+  }
+
+  /**
+   * Phase 2 (WRITE ONLY — executes AFTER all transaction reads):
+   * Credits 5% direct commission ONLY to direct inviter (strictly single-level) and updates referral qualification.
+   */
+  function writeReferralCommissionTx(
+    tx: FirebaseFirestore.Transaction,
+    prep: PreparedReferralCommission | null,
+    nowIso: string
+  ) {
+    if (!prep) return;
+    const wasQualified = prep.referralData.status === 'qualified';
+    const shouldQualifyNow = !wasQualified && prep.qualifiesReferral;
+    if (!wasQualified && !shouldQualifyNow) return;
+    const nextStatus = 'qualified';
+
+    const inviterPrevBal = Number(prep.inviterData.crtBalance || 0);
+    const newInviterBal = addCrtExact(inviterPrevBal, prep.commission);
+    const nextEligible = addCrtExact(Number(prep.referralData.eligibleEarnings || 0), prep.eligibleAmount);
+    const nextCommission = addCrtExact(Number(prep.referralData.commissionEarned || 0), prep.commission);
+
+    tx.update(prep.referralRef, {
+      status: nextStatus,
+      eligibleEarnings: nextEligible,
+      commissionEarned: nextCommission,
+      ...(shouldQualifyNow ? { qualifiedAt: prep.referralData.qualifiedAt || nowIso } : {}),
+      updatedAt: nowIso,
+    });
+
+    tx.update(prep.inviterRef, {
+      crtBalance: newInviterBal,
+      ...(shouldQualifyNow ? { successfulReferrals: (prep.inviterData.successfulReferrals || 0) + 1 } : {}),
+      totalReferralEarnings: addCrtExact(Number(prep.inviterData.totalReferralEarnings || 0), prep.commission),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    if (prep.commission > 0) {
+      tx.set(prep.commissionLedgerRef, {
+        transactionId: prep.commissionLedgerRef.id,
+        userId: prep.inviterUid,
+        eventType: 'referral_commission',
+        amount: prep.commission,
+        timestamp: nowIso,
+        sourceId: prep.sourceEventId,
+        referredUid: prep.referredUid,
+        status: 'approved',
+        description: prep.description || '5% direct referral commission',
+        previousBalance: inviterPrevBal,
+        newBalance: newInviterBal,
+        balanceAfter: newInviterBal,
+      });
+    }
+
+    if (shouldQualifyNow) {
+      const qualNotifRef = adminDb.doc(
+        `users/${prep.inviterUid}/notifications/ref_qual_${sanitizeDocIdSegment(prep.referredUid, 64)}`
+      );
+      const friendLabel =
+        sanitizeText(prep.referralData.referredName, 48) || `Miner ${prep.referredUid.slice(0, 6).toUpperCase()}`;
+      tx.set(qualNotifRef, {
+        userId: prep.inviterUid,
+        title: 'Referral Qualified (+5% Commission Active)',
+        body: `${friendLabel} completed qualifying mining activity. You now earn 5% commission on their eligible CRT rewards.`,
+        read: false,
+        createdAt: nowIso,
+      });
+    }
+  }
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      projectId: FIREBASE_PROJECT_ID,
+      integrations: buildIntegrationStatus(),
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  // 1. Initialize or fetch user session + settle automatic 24/7 mining + optional one-time initial referral attribution
+  app.post('/api/session/init', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const now = new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const todayKey = getAfricaLagosDateKey(now);
+    const requestedRefCode = sanitizeText(req.body?.referralCode, 24).toUpperCase();
+
+    try {
+      const configRef = adminDb.doc('config/platform');
+      const configSnap = await configRef.get();
+      if (!configSnap.exists) {
+        await configRef.set({
+          crtToUsdPolicyEnabled: false,
+          crtToUsdLabel: 'Estimated value unavailable',
+          dailyResetTimezone: DAILY_RESET_TIMEZONE,
+          redemptionEnabled: false,
+          updatedAt: nowIso,
+        });
+      }
+
+      const isAdminCaller = await isUserAdmin(req.user, uid);
+
+      let candidateInviterUid = '';
+      if (requestedRefCode && /^[A-Z0-9_-]{4,24}$/.test(requestedRefCode)) {
+        const inviterQuery = await adminDb
+          .collection('users')
+          .where('referralCode', '==', requestedRefCode)
+          .limit(1)
+          .get();
+        if (!inviterQuery.empty && inviterQuery.docs[0].id !== uid) {
+          candidateInviterUid = inviterQuery.docs[0].id;
+        }
+      }
+
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(
+        achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id)
+      );
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const userSnap = await tx.get(userRef);
+
+        if (!userSnap.exists) {
+          let linkedInviterUid = '';
+          let linkedInviterData: FirebaseFirestore.DocumentData | null = null;
+          let linkedInviterRef: FirebaseFirestore.DocumentReference | null = null;
+
+          if (candidateInviterUid && candidateInviterUid !== uid) {
+            linkedInviterRef = adminDb.doc(`users/${candidateInviterUid}`);
+            const inviterSnap = await tx.get(linkedInviterRef);
+            if (inviterSnap.exists && inviterSnap.data()!.invitedBy !== uid) {
+              linkedInviterUid = candidateInviterUid;
+              linkedInviterData = inviterSnap.data()!;
+            }
+          }
+
+          const initialDisplayName = req.user!.name || `Miner ${uid.slice(0, 6).toUpperCase()}`;
+          const initialUser = {
+            uid,
+            displayName: initialDisplayName,
+            isAnonymous: req.user!.firebase?.sign_in_provider === 'anonymous',
+            linkedEmail: req.user!.email || '',
+            gender: '',
+            countryCode: '',
+            avatarId: DEFAULT_AVATAR_ID,
+            completedAchievementsCount: 1,
+            verificationBadgeTier: '' as VerificationBadgeTier,
+            crtBalance: 0,
+            tier: 'plus2' as MiningTier,
+            miningRatePerSec: TIER_CONFIG.plus2.ratePerSec,
+            miningStartedAt: nowIso,
+            lastSettledAt: nowIso,
+            accumulatedMiningEarnings: 0,
+            miningStatus: 'active' as const,
+            miningProgression: buildMiningProgression({
+              tier: 'plus2',
+              miningStartedAt: nowIso,
+            }),
+            plus5UnlockedAt: '',
+            plus5CelebrationShown: false,
+            plus10UpgradedAt: '',
+            miningActions: 1,
+            tapCount: 0,
+            dailyTapCount: 0,
+            dailyTapDate: todayKey,
+            lastTapAt: '',
+            dailyStreak: 0,
+            lastDailyClaimDate: '',
+            distinctVisitDays: 1,
+            lastVisitDate: todayKey,
+            approvedCommunityMessages: 0,
+            dailyImageUploadCount: 0,
+            dailyImageUploadDate: todayKey,
+            referralCode: generateReferralCode(uid),
+            invitedBy: linkedInviterUid,
+            referralAttributedAt: linkedInviterUid ? nowIso : '',
+            invitedCount: 0,
+            successfulReferrals: 0,
+            totalReferralEarnings: 0,
+            tourCompleted: false,
+            tourVersion: '1.0',
+            soundEnabled: true,
+            reducedMotion: false,
+            notificationsEnabled: true,
+            role: isAdminCaller ? 'admin' : 'user',
+            createdAt: nowIso,
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+          const achMeta = await evaluateAchievementsTx(
+            tx,
+            uid,
+            {
+              miningActions: 1,
+              tapCount: 0,
+              dailyStreak: 0,
+              distinctVisitDays: 1,
+              successfulReferrals: 0,
+              approvedCommunityMessages: 0,
+              tier: 'plus2',
+              crtBalance: 0,
+            },
+            existingUnlockedIds,
+            nowIso
+          );
+          initialUser.completedAchievementsCount = achMeta.unlockedCount;
+          initialUser.verificationBadgeTier = achMeta.verificationBadgeTier;
+          tx.set(userRef, initialUser);
+
+          if (linkedInviterUid && linkedInviterRef && linkedInviterData) {
+            tx.update(linkedInviterRef, {
+              invitedCount: (linkedInviterData.invitedCount || 0) + 1,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            tx.set(adminDb.doc(`users/${linkedInviterUid}/referrals/${uid}`), {
+              inviterUid: linkedInviterUid,
+              referredUid: uid,
+              referredName: initialDisplayName,
+              status: 'pending',
+              eligibleEarnings: 0,
+              commissionEarned: 0,
+              createdAt: nowIso,
+            });
+          }
+
+          return { ...initialUser, updatedAt: nowIso };
+        }
+
+        const data = userSnap.data()!;
+        const settlement = calculateMiningSettlement(data, nowMs);
+
+        // Read referral commission state BEFORE any transaction writes
+        const preparedRef =
+          data.invitedBy && settlement.accruedCrt >= 0.000000001
+            ? await readReferralCommissionStateTx(tx, {
+                referredUid: uid,
+                inviterUid: data.invitedBy,
+                eligibleAmount: settlement.accruedCrt,
+                sourceEventId: `auto_init_${nowMs}`,
+                qualifiesReferral: settlement.accruedCrt >= MIN_AUTO_MINING_QUALIFY_CRT,
+                description: `5% commission from referred miner automatic mining`,
+              })
+            : null;
+
+        const isNewVisitDay = data.lastVisitDate !== todayKey;
+        const nextVisitDays = (data.distinctVisitDays || 0) + (isNewVisitDay ? 1 : 0);
+        const nextDailyTapCount = data.dailyTapDate === todayKey ? data.dailyTapCount || 0 : 0;
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = addCrtExact(prevBalance, settlement.accruedCrt);
+        const nextAccumulatedMining = addCrtExact(
+          Number(data.accumulatedMiningEarnings || 0),
+          settlement.accruedCrt
+        );
+        const nextMiningActions = (data.miningActions || 0) + (settlement.accruedCrt > 0 ? 1 : 0);
+        const nextPlus5UnlockedAt =
+          settlement.unlockedPlus5Now && settlement.plus5UnlockedAtMs
+            ? new Date(settlement.plus5UnlockedAtMs).toISOString()
+            : data.plus5UnlockedAt || '';
+
+        const updates: Record<string, any> = {
+          crtBalance: nextBalance,
+          tier: settlement.newTier,
+          miningRatePerSec: settlement.newRate,
+          lastSettledAt: nowIso,
+          accumulatedMiningEarnings: nextAccumulatedMining,
+          miningStatus: 'active',
+          miningProgression: buildMiningProgression({
+            tier: settlement.newTier,
+            miningStartedAt: data.miningStartedAt || data.createdAt || nowIso,
+            plus5UnlockedAt: nextPlus5UnlockedAt,
+            plus10UpgradedAt: data.plus10UpgradedAt || '',
+          }),
+          distinctVisitDays: nextVisitDays,
+          lastVisitDate: todayKey,
+          dailyTapCount: nextDailyTapCount,
+          dailyTapDate: todayKey,
+          miningActions: nextMiningActions,
+          isAnonymous: req.user!.firebase?.sign_in_provider === 'anonymous',
+          linkedEmail: req.user!.email || data.linkedEmail || '',
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        if (settlement.unlockedPlus5Now && settlement.plus5UnlockedAtMs) {
+          updates.plus5UnlockedAt = nextPlus5UnlockedAt;
+          const notifRef = adminDb.collection(`users/${uid}/notifications`).doc();
+          tx.set(notifRef, {
+            userId: uid,
+            title: 'Plus 5 Tier Unlocked!',
+            body: '37 days completed — your automatic mining rate increased to 0.000000005 CRT/sec.',
+            read: false,
+            createdAt: nowIso,
+          });
+          const tierLedgerRef = adminDb.doc(`users/${uid}/ledger/tier_plus5_${uid}`);
+          tx.set(tierLedgerRef, {
+            transactionId: tierLedgerRef.id,
+            userId: uid,
+            eventType: 'tier_change',
+            amount: 0,
+            timestamp: nowIso,
+            sourceId: `plus5_37d_${uid}`,
+            status: 'approved',
+            description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+            previousBalance: nextBalance,
+            newBalance: nextBalance,
+            balanceAfter: nextBalance,
+          });
+        }
+
+        const achMeta = await evaluateAchievementsTx(
+          tx,
+          uid,
+          {
+            miningActions: nextMiningActions,
+            tapCount: data.tapCount || 0,
+            dailyStreak: data.dailyStreak || 0,
+            distinctVisitDays: nextVisitDays,
+            successfulReferrals: data.successfulReferrals || 0,
+            approvedCommunityMessages: data.approvedCommunityMessages || 0,
+            tier: settlement.newTier,
+            crtBalance: nextBalance,
+          },
+          existingUnlockedIds,
+          nowIso
+        );
+
+        updates.completedAchievementsCount = achMeta.unlockedCount;
+        updates.verificationBadgeTier = achMeta.verificationBadgeTier;
+        updates.avatarId = data.avatarId || DEFAULT_AVATAR_ID;
+        updates.gender = data.gender || '';
+        updates.countryCode = data.countryCode || '';
+        if (isAdminCaller) updates.role = 'admin';
+
+        tx.update(userRef, updates);
+
+        if (settlement.accruedCrt >= 0.000000001) {
+          const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc();
+          tx.set(ledgerRef, {
+            transactionId: ledgerRef.id,
+            userId: uid,
+            eventType: 'auto_mining',
+            amount: settlement.accruedCrt,
+            timestamp: nowIso,
+            sourceId: `auto_${nowMs}`,
+            status: 'approved',
+            description: `24/7 automatic mining settlement (${TIER_CONFIG[settlement.newTier].label})`,
+            previousBalance: prevBalance,
+            newBalance: nextBalance,
+            balanceAfter: nextBalance,
+          });
+        }
+
+        writeReferralCommissionTx(tx, preparedRef, nowIso);
+
+        return { ...data, ...updates, updatedAt: nowIso };
+      });
+
+      const latestConfig = (await configRef.get()).data();
+      return res.json({
+        user: result,
+        isAdmin: isAdminCaller,
+        platformConfig: latestConfig,
+        integrations: buildIntegrationStatus(),
+        serverTime: nowIso,
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 2. Periodic/On-demand server mining settlement
+  app.post('/api/mining/settle', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`settle:${uid}`, 30, 60_000)) {
+      return res.status(429).json({ error: 'RATE_LIMITED', message: 'Too many settlement requests.' });
+    }
+    const now = new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+
+    try {
+      const updated = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const snap = await tx.get(userRef);
+        if (!snap.exists) throw new Error('PROFILE_NOT_FOUND');
+        const data = snap.data()!;
+        const settlement = calculateMiningSettlement(data, nowMs);
+
+        const preparedRef =
+          data.invitedBy && settlement.accruedCrt >= 0.000000001
+            ? await readReferralCommissionStateTx(tx, {
+                referredUid: uid,
+                inviterUid: data.invitedBy,
+                eligibleAmount: settlement.accruedCrt,
+                sourceEventId: `auto_settle_${nowMs}`,
+                qualifiesReferral: settlement.accruedCrt >= MIN_AUTO_MINING_QUALIFY_CRT,
+                description: `5% commission from referred miner automatic mining`,
+              })
+            : null;
+
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = addCrtExact(prevBalance, settlement.accruedCrt);
+        const nextAccumulatedMining = addCrtExact(
+          Number(data.accumulatedMiningEarnings || 0),
+          settlement.accruedCrt
+        );
+        const nextPlus5UnlockedAt =
+          settlement.unlockedPlus5Now && settlement.plus5UnlockedAtMs
+            ? new Date(settlement.plus5UnlockedAtMs).toISOString()
+            : data.plus5UnlockedAt || '';
+
+        const updates: Record<string, any> = {
+          crtBalance: nextBalance,
+          tier: settlement.newTier,
+          miningRatePerSec: settlement.newRate,
+          lastSettledAt: nowIso,
+          accumulatedMiningEarnings: nextAccumulatedMining,
+          miningStatus: 'active',
+          miningProgression: buildMiningProgression({
+            tier: settlement.newTier,
+            miningStartedAt: data.miningStartedAt || data.createdAt || nowIso,
+            plus5UnlockedAt: nextPlus5UnlockedAt,
+            plus10UpgradedAt: data.plus10UpgradedAt || '',
+          }),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        if (settlement.unlockedPlus5Now && settlement.plus5UnlockedAtMs) {
+          updates.plus5UnlockedAt = nextPlus5UnlockedAt;
+          tx.set(adminDb.collection(`users/${uid}/notifications`).doc(), {
+            userId: uid,
+            title: 'Plus 5 Tier Unlocked!',
+            body: '37 days completed — your automatic mining rate increased to 0.000000005 CRT/sec.',
+            read: false,
+            createdAt: nowIso,
+          });
+          const tierLedgerRef = adminDb.doc(`users/${uid}/ledger/tier_plus5_${uid}`);
+          tx.set(tierLedgerRef, {
+            transactionId: tierLedgerRef.id,
+            userId: uid,
+            eventType: 'tier_change',
+            amount: 0,
+            timestamp: nowIso,
+            sourceId: `plus5_37d_${uid}`,
+            status: 'approved',
+            description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+            previousBalance: nextBalance,
+            newBalance: nextBalance,
+            balanceAfter: nextBalance,
+          });
+        }
+        tx.update(userRef, updates);
+
+        if (settlement.accruedCrt >= 0.000000001) {
+          const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc();
+          tx.set(ledgerRef, {
+            transactionId: ledgerRef.id,
+            userId: uid,
+            eventType: 'auto_mining',
+            amount: settlement.accruedCrt,
+            timestamp: nowIso,
+            sourceId: `auto_${nowMs}`,
+            status: 'approved',
+            description: `24/7 automatic mining settlement (${TIER_CONFIG[settlement.newTier].label})`,
+            previousBalance: prevBalance,
+            newBalance: nextBalance,
+            balanceAfter: nextBalance,
+          });
+        }
+
+        writeReferralCommissionTx(tx, preparedRef, nowIso);
+
+        return { ...data, ...updates, accruedCrt: settlement.accruedCrt, updatedAt: nowIso };
+      });
+      return res.json({ user: updated, serverTime: nowIso });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 3. Server-validated +5 CRT Tap Reward with cooldown, daily cap & idempotency
+  app.post('/api/mining/tap', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const clientRequestId = sanitizeText(req.body?.clientRequestId, 80);
+    if (!clientRequestId || !/^[a-zA-Z0-9_-]{4,80}$/.test(clientRequestId)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid or missing clientRequestId.' });
+    }
+    const idemKey = `tap:${uid}:${clientRequestId}`;
+    if (idempotencySeen.has(idemKey)) {
+      return res.status(409).json({ error: 'DUPLICATE_REQUEST', message: 'Duplicate tap request ignored.' });
+    }
+    if (!checkRateLimit(`tap:${uid}`, 35, 60_000)) {
+      return res.status(429).json({ error: 'RATE_LIMITED', message: 'Tap rate limit reached. Slow down briefly.' });
+    }
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+
+    try {
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const tapLedgerRef = adminDb.collection(`users/${uid}/ledger`).doc(`tap_${clientRequestId}`);
+        const [snap, tapSnap] = await Promise.all([tx.get(userRef), tx.get(tapLedgerRef)]);
+        if (!snap.exists) throw new Error('PROFILE_NOT_FOUND');
+        if (tapSnap.exists) throw new Error('DUPLICATE_REQUEST');
+        const data = snap.data()!;
+
+        if (data.lastTapAt) {
+          const lastTapMs = toMs(data.lastTapAt);
+          if (nowMs - lastTapMs < TAP_COOLDOWN_MS) {
+            throw new Error(`COOLDOWN:${TAP_COOLDOWN_MS - (nowMs - lastTapMs)}`);
+          }
+        }
+
+        const todayKey = getAfricaLagosDateKey(now);
+        const currentDailyTapCount = data.dailyTapDate === todayKey ? data.dailyTapCount || 0 : 0;
+        if (currentDailyTapCount >= DAILY_TAP_LIMIT) {
+          throw new Error('DAILY_LIMIT');
+        }
+
+        // Phase 1 READS ONLY (MUST execute before evaluateAchievementsTx and any tx.set/tx.update)
+        const preparedRef = data.invitedBy
+          ? await readReferralCommissionStateTx(tx, {
+              referredUid: uid,
+              inviterUid: data.invitedBy,
+              eligibleAmount: TAP_REWARD_CRT,
+              sourceEventId: `tap_${clientRequestId}`,
+              qualifiesReferral: true,
+              description: `5% commission from referred miner tap reward`,
+            })
+          : null;
+
+        const settlement = calculateMiningSettlement(data, nowMs);
+        const newTapCount = (data.tapCount || 0) + 1;
+        const newDailyTapCount = currentDailyTapCount + 1;
+        const nextMiningActions = (data.miningActions || 0) + 1;
+        const prevBalance = Number(data.crtBalance || 0);
+        const settledBalance = addCrtExact(prevBalance, settlement.accruedCrt);
+        const nextBalance = addCrtExact(settledBalance, TAP_REWARD_CRT);
+        const nextAccumulatedMining = addCrtExact(
+          Number(data.accumulatedMiningEarnings || 0),
+          settlement.accruedCrt
+        );
+        const nextPlus5UnlockedAt =
+          settlement.unlockedPlus5Now && settlement.plus5UnlockedAtMs
+            ? new Date(settlement.plus5UnlockedAtMs).toISOString()
+            : data.plus5UnlockedAt || '';
+
+        const updates: Record<string, any> = {
+          crtBalance: nextBalance,
+          tier: settlement.newTier,
+          miningRatePerSec: settlement.newRate,
+          lastSettledAt: nowIso,
+          accumulatedMiningEarnings: nextAccumulatedMining,
+          miningStatus: 'active',
+          miningProgression: buildMiningProgression({
+            tier: settlement.newTier,
+            miningStartedAt: data.miningStartedAt || data.createdAt || nowIso,
+            plus5UnlockedAt: nextPlus5UnlockedAt,
+            plus10UpgradedAt: data.plus10UpgradedAt || '',
+          }),
+          tapCount: newTapCount,
+          dailyTapCount: newDailyTapCount,
+          dailyTapDate: todayKey,
+          lastTapAt: nowIso,
+          miningActions: nextMiningActions,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        if (settlement.unlockedPlus5Now && settlement.plus5UnlockedAtMs) {
+          updates.plus5UnlockedAt = nextPlus5UnlockedAt;
+          const tierLedgerRef = adminDb.doc(`users/${uid}/ledger/tier_plus5_${uid}`);
+          tx.set(tierLedgerRef, {
+            transactionId: tierLedgerRef.id,
+            userId: uid,
+            eventType: 'tier_change',
+            amount: 0,
+            timestamp: nowIso,
+            sourceId: `plus5_37d_${uid}`,
+            status: 'approved',
+            description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+            previousBalance: settledBalance,
+            newBalance: settledBalance,
+            balanceAfter: settledBalance,
+          });
+        }
+        const achMeta = await evaluateAchievementsTx(
+          tx,
+          uid,
+          {
+            miningActions: nextMiningActions,
+            tapCount: newTapCount,
+            dailyStreak: data.dailyStreak || 0,
+            distinctVisitDays: data.distinctVisitDays || 1,
+            successfulReferrals: data.successfulReferrals || 0,
+            approvedCommunityMessages: data.approvedCommunityMessages || 0,
+            tier: settlement.newTier,
+            crtBalance: nextBalance,
+          },
+          existingUnlockedIds,
+          nowIso
+        );
+
+        updates.completedAchievementsCount = achMeta.unlockedCount;
+        updates.verificationBadgeTier = achMeta.verificationBadgeTier;
+
+        tx.update(userRef, updates);
+
+        if (settlement.accruedCrt >= 0.000000001) {
+          const autoLedgerRef = adminDb.collection(`users/${uid}/ledger`).doc();
+          tx.set(autoLedgerRef, {
+            transactionId: autoLedgerRef.id,
+            userId: uid,
+            eventType: 'auto_mining',
+            amount: settlement.accruedCrt,
+            timestamp: nowIso,
+            sourceId: `auto_before_tap_${nowMs}`,
+            status: 'approved',
+            description: `24/7 automatic mining settlement (${TIER_CONFIG[settlement.newTier].label})`,
+            previousBalance: prevBalance,
+            newBalance: settledBalance,
+            balanceAfter: settledBalance,
+          });
+        }
+
+        tx.set(tapLedgerRef, {
+          transactionId: tapLedgerRef.id,
+          userId: uid,
+          eventType: 'tap_reward',
+          amount: TAP_REWARD_CRT,
+          timestamp: nowIso,
+          sourceId: clientRequestId,
+          status: 'approved',
+          description: `Mining strike #${newDailyTapCount} today (Lifetime #${newTapCount}) (+0.000000005 CRT)`,
+          previousBalance: settledBalance,
+          newBalance: nextBalance,
+          balanceAfter: nextBalance,
+        });
+
+        writeReferralCommissionTx(tx, preparedRef, nowIso);
+
+        return { ...data, ...updates, rewardAmount: TAP_REWARD_CRT, updatedAt: nowIso };
+      });
+
+      idempotencySeen.set(idemKey, nowMs);
+      return res.json({ user: result, awardedCrt: TAP_REWARD_CRT, serverTime: nowIso });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'DUPLICATE_REQUEST') {
+        return res.status(409).json({ error: 'DUPLICATE_REQUEST', message: 'Duplicate tap request ignored.' });
+      }
+      if (msg === 'DAILY_LIMIT') {
+        return res.status(429).json({
+          error: 'DAILY_TAP_LIMIT',
+          waitMs: 60_000,
+          message: `Daily tap limit of ${DAILY_TAP_LIMIT} valid taps reached. Resets at midnight ${DAILY_RESET_TIMEZONE} time.`,
+        });
+      }
+      if (msg.startsWith('COOLDOWN:')) {
+        const waitMs = Number(msg.split(':')[1] || TAP_COOLDOWN_MS);
+        return res.status(429).json({
+          error: 'TAP_COOLDOWN',
+          waitMs,
+          message: `Pickaxe recharging (${Math.ceil(waitMs / 100) / 10}s).`,
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 4. Atomic Daily Reward Claim (Africa/Lagos server time)
+  app.post('/api/daily/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayKey = getAfricaLagosDateKey(now);
+    const yesterdayKey = getYesterdayAfricaLagosDateKey(now);
+
+    try {
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const claimRef = adminDb.doc(`users/${uid}/dailyClaims/${todayKey}`);
+        const [userSnap, claimSnap] = await Promise.all([tx.get(userRef), tx.get(claimRef)]);
+
+        if (!userSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+        const data = userSnap.data()!;
+        if (claimSnap.exists || data.lastDailyClaimDate === todayKey) throw new Error('ALREADY_CLAIMED');
+
+        const nextStreak = data.lastDailyClaimDate === yesterdayKey ? (data.dailyStreak || 0) + 1 : 1;
+        const scheduleDay = ((nextStreak - 1) % 7) + 1;
+        const rewardAmount = getDailyRewardForDay(scheduleDay);
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = addCrtExact(prevBalance, rewardAmount);
+
+        // Phase 1 READS ONLY (before evaluateAchievementsTx and any writes)
+        const preparedRef = data.invitedBy
+          ? await readReferralCommissionStateTx(tx, {
+              referredUid: uid,
+              inviterUid: data.invitedBy,
+              eligibleAmount: rewardAmount,
+              sourceEventId: `daily_${todayKey}`,
+              qualifiesReferral: true,
+              description: `5% commission from referred miner Day ${scheduleDay} Daily Reward`,
+            })
+          : null;
+
+        const achMeta = await evaluateAchievementsTx(
+          tx,
+          uid,
+          {
+            miningActions: data.miningActions || 1,
+            tapCount: data.tapCount || 0,
+            dailyStreak: nextStreak,
+            distinctVisitDays: data.distinctVisitDays || 1,
+            successfulReferrals: data.successfulReferrals || 0,
+            approvedCommunityMessages: data.approvedCommunityMessages || 0,
+            tier: (data.tier as MiningTier) || 'plus2',
+            crtBalance: nextBalance,
+          },
+          existingUnlockedIds,
+          nowIso
+        );
+
+        tx.set(claimRef, {
+          userId: uid,
+          dateKey: todayKey,
+          streakDay: nextStreak,
+          scheduleDay,
+          rewardAmount,
+          timezone: DAILY_RESET_TIMEZONE,
+          claimedAt: nowIso,
+        });
+
+        tx.update(userRef, {
+          crtBalance: nextBalance,
+          dailyStreak: nextStreak,
+          lastDailyClaimDate: todayKey,
+          completedAchievementsCount: achMeta.unlockedCount,
+          verificationBadgeTier: achMeta.verificationBadgeTier,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc(`daily_${todayKey}`);
+        tx.set(ledgerRef, {
+          transactionId: ledgerRef.id,
+          userId: uid,
+          eventType: 'daily_reward',
+          amount: rewardAmount,
+          timestamp: nowIso,
+          sourceId: todayKey,
+          status: 'approved',
+          description: `Day ${scheduleDay} Daily Reward (+${rewardAmount} CRT · ${DAILY_RESET_TIMEZONE})`,
+          previousBalance: prevBalance,
+          newBalance: nextBalance,
+          balanceAfter: nextBalance,
+        });
+
+        writeReferralCommissionTx(tx, preparedRef, nowIso);
+
+        return {
+          user: {
+            ...data,
+            crtBalance: nextBalance,
+            dailyStreak: nextStreak,
+            lastDailyClaimDate: todayKey,
+            completedAchievementsCount: achMeta.unlockedCount,
+            verificationBadgeTier: achMeta.verificationBadgeTier,
+          },
+          rewardAmount,
+          streakDay: nextStreak,
+          scheduleDay,
+          dateKey: todayKey,
+        };
+      });
+
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ALREADY_CLAIMED') {
+        return res.status(409).json({
+          error: 'ALREADY_CLAIMED',
+          message: `Daily reward already claimed for today (${DAILY_RESET_TIMEZONE}).`,
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 4b. Atomic Achievement Reward Claim (one-time per unlocked badge)
+  app.post('/api/achievements/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const achievementId = sanitizeText(req.body?.achievementId, 64);
+    const ach = ACHIEVEMENTS_CATALOG.find((a) => a.id === achievementId);
+    if (!ach) {
+      return res.status(404).json({ error: 'ACHIEVEMENT_NOT_FOUND', message: 'Unknown achievement.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    try {
+      const existingAchSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(
+        existingAchSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id)
+      );
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const achRef = adminDb.doc(`users/${uid}/achievements/${ach.id}`);
+        const [userSnap, achSnap] = await Promise.all([tx.get(userRef), tx.get(achRef)]);
+        if (!userSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+
+        const achData = achSnap.exists ? achSnap.data()! : null;
+        if (achData?.rewardClaimed) {
+          throw new Error('ALREADY_CLAIMED');
+        }
+
+        const data = userSnap.data()!;
+        let progress = 0;
+        switch (ach.metric) {
+          case 'miningActions':
+            progress = data.miningActions || 1;
+            break;
+          case 'tapCount':
+            progress = data.tapCount || 0;
+            break;
+          case 'dailyStreak':
+            progress = data.dailyStreak || 0;
+            break;
+          case 'distinctVisitDays':
+            progress = data.distinctVisitDays || 1;
+            break;
+          case 'successfulReferrals':
+            progress = data.successfulReferrals || 0;
+            break;
+          case 'approvedCommunityMessages':
+            progress = data.approvedCommunityMessages || 0;
+            break;
+          case 'plus10':
+            progress = data.tier === 'plus10' ? 1 : 0;
+            break;
+          case 'crtBalance':
+            progress = data.crtBalance || 0;
+            break;
+        }
+
+        const isUnlocked = Boolean(achData?.unlocked) || progress >= ach.target;
+        if (!isUnlocked) {
+          throw new Error('NOT_UNLOCKED');
+        }
+
+        // Phase 1 READS ONLY (before evaluateAchievementsTx and any writes)
+        const preparedRef = data.invitedBy
+          ? await readReferralCommissionStateTx(tx, {
+              referredUid: uid,
+              inviterUid: data.invitedBy,
+              eligibleAmount: ach.rewardCrt,
+              sourceEventId: `ach_${ach.id}`,
+              qualifiesReferral: true,
+              description: `5% commission from referred miner achievement (${ach.name})`,
+            })
+          : null;
+
+        existingUnlockedIds.add(ach.id);
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = addCrtExact(prevBalance, ach.rewardCrt);
+        const achMeta = await evaluateAchievementsTx(
+          tx,
+          uid,
+          {
+            miningActions: data.miningActions || 1,
+            tapCount: data.tapCount || 0,
+            dailyStreak: data.dailyStreak || 0,
+            distinctVisitDays: data.distinctVisitDays || 1,
+            successfulReferrals: data.successfulReferrals || 0,
+            approvedCommunityMessages: data.approvedCommunityMessages || 0,
+            tier: (data.tier as MiningTier) || 'plus2',
+            crtBalance: nextBalance,
+          },
+          existingUnlockedIds,
+          nowIso
+        );
+
+        tx.set(
+          achRef,
+          {
+            userId: uid,
+            achievementId: ach.id,
+            unlocked: true,
+            progress: Math.min(progress, ach.target),
+            target: ach.target,
+            rewardCrt: ach.rewardCrt,
+            rewardClaimed: true,
+            rewardStatus: 'claimed',
+            unlockedAt: achData?.unlockedAt || nowIso,
+            claimedAt: nowIso,
+          },
+          { merge: true }
+        );
+
+        tx.update(userRef, {
+          crtBalance: nextBalance,
+          completedAchievementsCount: achMeta.unlockedCount,
+          verificationBadgeTier: achMeta.verificationBadgeTier,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc(`ach_${ach.id}`);
+        tx.set(ledgerRef, {
+          transactionId: ledgerRef.id,
+          userId: uid,
+          eventType: 'achievement_reward',
+          amount: ach.rewardCrt,
+          timestamp: nowIso,
+          sourceId: ach.id,
+          status: 'approved',
+          description: `Achievement unlocked & claimed: ${ach.name} (+${ach.rewardCrt} CRT)`,
+          previousBalance: prevBalance,
+          newBalance: nextBalance,
+          balanceAfter: nextBalance,
+        });
+
+        writeReferralCommissionTx(tx, preparedRef, nowIso);
+
+        return {
+          crtBalance: nextBalance,
+          rewardCrt: ach.rewardCrt,
+          achievementId: ach.id,
+          completedAchievementsCount: achMeta.unlockedCount,
+          verificationBadgeTier: achMeta.verificationBadgeTier,
+        };
+      });
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ALREADY_CLAIMED') {
+        return res.status(409).json({ error: 'ALREADY_CLAIMED', message: 'Achievement reward already claimed.' });
+      }
+      if (msg === 'NOT_UNLOCKED') {
+        return res.status(400).json({ error: 'NOT_UNLOCKED', message: 'Achievement is not yet unlocked.' });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 5. Server-validated Task Reward Claim (also pays 5% direct referral commission)
+  app.post('/api/tasks/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const taskId = sanitizeText(req.body?.taskId, 64);
+    const task = TASKS_CATALOG.find((t) => t.id === taskId);
+    if (!task) {
+      return res.status(404).json({ error: 'TASK_NOT_FOUND', message: 'Unknown task.' });
+    }
+    if (task.rewardCrt === null) {
+      return res.status(400).json({ error: 'REWARD_NOT_FUNDED', message: 'Task reward awaiting owner budget approval.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    try {
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const taskRef = adminDb.doc(`users/${uid}/tasks/${task.id}`);
+        const [userSnap, taskSnap] = await Promise.all([tx.get(userRef), tx.get(taskRef)]);
+        if (!userSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+        if (taskSnap.exists && taskSnap.data()?.rewardStatus === 'claimed') {
+          throw new Error('ALREADY_CLAIMED');
+        }
+
+        const data = userSnap.data()!;
+        let progress = 0;
+        if (task.metric === 'tapCount') progress = data.tapCount || 0;
+        else if (task.metric === 'dailyStreak') progress = data.dailyStreak || 0;
+        else if (task.metric === 'approvedCommunityMessages') progress = data.approvedCommunityMessages || 0;
+        else if (task.metric === 'successfulReferrals') progress = data.successfulReferrals || 0;
+        else if (task.metric === 'tourCompleted') progress = data.tourCompleted ? 1 : 0;
+
+        if (progress < task.target) {
+          throw new Error('NOT_ELIGIBLE');
+        }
+
+        const preparedRef = data.invitedBy
+          ? await readReferralCommissionStateTx(tx, {
+              referredUid: uid,
+              inviterUid: data.invitedBy,
+              eligibleAmount: task.rewardCrt!,
+              sourceEventId: `task_${task.id}`,
+              qualifiesReferral: true,
+              description: `5% commission from referred miner task (${task.title})`,
+            })
+          : null;
+
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = addCrtExact(prevBalance, task.rewardCrt!);
+        tx.set(taskRef, {
+          userId: uid,
+          taskId: task.id,
+          progress: task.target,
+          completed: true,
+          rewardStatus: 'claimed',
+          claimedAt: nowIso,
+        });
+        tx.update(userRef, {
+          crtBalance: nextBalance,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc(`task_${task.id}`);
+        tx.set(ledgerRef, {
+          transactionId: ledgerRef.id,
+          userId: uid,
+          eventType: 'task_reward',
+          amount: task.rewardCrt,
+          timestamp: nowIso,
+          sourceId: task.id,
+          status: 'approved',
+          description: `Task completed: ${task.title}`,
+          previousBalance: prevBalance,
+          newBalance: nextBalance,
+          balanceAfter: nextBalance,
+        });
+
+        writeReferralCommissionTx(tx, preparedRef, nowIso);
+
+        return { crtBalance: nextBalance, rewardCrt: task.rewardCrt, taskId: task.id };
+      });
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ALREADY_CLAIMED') return res.status(409).json({ error: 'ALREADY_CLAIMED', message: 'Task already claimed.' });
+      if (msg === 'NOT_ELIGIBLE') return res.status(400).json({ error: 'NOT_ELIGIBLE', message: 'Task requirement not yet met.' });
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 6. Immutable one-time Referral Attribution
+  app.post('/api/referral/apply', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const code = sanitizeText(req.body?.code, 24).toUpperCase();
+    if (!code || !/^[A-Z0-9_-]{4,24}$/.test(code)) {
+      return res.status(400).json({ error: 'INVALID_CODE', message: 'Invalid referral code format.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    try {
+      const inviterQuery = await adminDb
+        .collection('users')
+        .where('referralCode', '==', code)
+        .limit(1)
+        .get();
+
+      if (inviterQuery.empty) {
+        return res.status(404).json({ error: 'CODE_NOT_FOUND', message: 'Referral code not found.' });
+      }
+      const inviterDoc = inviterQuery.docs[0];
+      const inviterUid = inviterDoc.id;
+
+      if (inviterUid === uid) {
+        return res.status(400).json({ error: 'SELF_REFERRAL', message: 'Self-referrals are not permitted.' });
+      }
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const inviterRef = adminDb.doc(`users/${inviterUid}`);
+        const [userSnap, inviterSnap] = await Promise.all([tx.get(userRef), tx.get(inviterRef)]);
+        if (!userSnap.exists || !inviterSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+
+        const userData = userSnap.data()!;
+        const inviterData = inviterSnap.data()!;
+        if (userData.invitedBy) throw new Error('ALREADY_ATTRIBUTED');
+        if (inviterData.invitedBy === uid) throw new Error('REFERRAL_LOOP');
+
+        tx.update(userRef, {
+          invitedBy: inviterUid,
+          referralAttributedAt: nowIso,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        tx.update(inviterRef, {
+          invitedCount: (inviterData.invitedCount || 0) + 1,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        const refDoc = adminDb.doc(`users/${inviterUid}/referrals/${uid}`);
+        tx.set(refDoc, {
+          inviterUid,
+          referredUid: uid,
+          referredName: userData.displayName || `Miner ${uid.slice(0, 6)}`,
+          status: 'pending',
+          eligibleEarnings: 0,
+          commissionEarned: 0,
+          createdAt: nowIso,
+        });
+
+        return { inviterUid, inviterCode: code, attributedAt: nowIso };
+      });
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ALREADY_ATTRIBUTED') return res.status(409).json({ error: 'ALREADY_ATTRIBUTED', message: 'Inviter already assigned (immutable).' });
+      if (msg === 'REFERRAL_LOOP') return res.status(400).json({ error: 'REFERRAL_LOOP', message: 'Mutual referral loops are blocked.' });
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 7. Community Feed & Proposals / Polls
+  app.get('/api/community/feed', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const rawLimit = Number(req.query?.limit || 50);
+    const msgLimit = Number.isFinite(rawLimit) ? Math.min(150, Math.max(10, Math.floor(rawLimit))) : 50;
+    try {
+      let msgDocs: FirebaseFirestore.QueryDocumentSnapshot[];
+      try {
+        const msgSnap = await adminDb
+          .collection('communityMessages')
+          .where('moderationStatus', '==', 'approved')
+          .orderBy('createdAt', 'desc')
+          .limit(msgLimit)
+          .get();
+        msgDocs = msgSnap.docs;
+      } catch (indexErr: any) {
+        const errMsg = indexErr instanceof Error ? indexErr.message : String(indexErr);
+        if (!errMsg.includes('FAILED_PRECONDITION') && !errMsg.includes('requires an index')) {
+          throw indexErr;
+        }
+        const fallbackSnap = await adminDb
+          .collection('communityMessages')
+          .orderBy('createdAt', 'desc')
+          .limit(Math.min(300, msgLimit * 3))
+          .get();
+        msgDocs = fallbackSnap.docs
+          .filter((d) => d.data().moderationStatus === 'approved')
+          .slice(0, msgLimit);
+      }
+
+      const [pollsSnap, blockedSnap] = await Promise.all([
+        adminDb.collection('polls').orderBy('createdAt', 'desc').limit(20).get(),
+        adminDb.collection(`users/${uid}/blockedUsers`).get(),
+      ]);
+
+      const blockedSet = new Set(blockedSnap.docs.map((d) => d.id));
+      const rawMessages = msgDocs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((m: any) => !blockedSet.has(m.authorUid));
+      const messages = await hydrateMessageAuthors(rawMessages);
+
+      const nowMs = Date.now();
+      const polls = await Promise.all(
+        pollsSnap.docs.map(async (p) => {
+          const d = p.data() as any;
+          const voteDoc = await adminDb.doc(`polls/${p.id}/votes/${uid}`).get();
+          const closesMs = d.closesAt ? Date.parse(d.closesAt) : null;
+          const isClosed =
+            !d.active ||
+            d.status === 'closed' ||
+            (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs);
+          return {
+            id: p.id,
+            ...d,
+            title: d.title || d.question,
+            description: d.description || '',
+            opensAt: d.opensAt || d.createdAt,
+            closesAt: d.closesAt || '',
+            status: isClosed ? 'closed' : 'open',
+            myVoteOptionId: voteDoc.exists ? voteDoc.data()?.optionId : null,
+          };
+        })
+      );
+
+      return res.json({
+        messages,
+        polls,
+        openaiModerationConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 7a. Real-time Server-Sent Events (SSE) Community Chat Stream backed by Admin SDK onSnapshot
+  app.get('/api/community/stream', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const rawLimit = Number(req.query?.limit || 80);
+    const msgLimit = Number.isFinite(rawLimit) ? Math.min(150, Math.max(20, Math.floor(rawLimit))) : 80;
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
+
+    let latestMessages: any[] = [];
+    let blockedSet = new Set<string>();
+    let closed = false;
+
+    const pushSnapshot = async () => {
+      if (closed) return;
+      const filtered = latestMessages.filter(
+        (m) => m.moderationStatus === 'approved' && !blockedSet.has(m.authorUid)
+      );
+      const hydrated = await hydrateMessageAuthors(filtered);
+      if (closed) return;
+      const payload = JSON.stringify({ messages: hydrated, serverTime: new Date().toISOString() });
+      res.write(`event: messages\ndata: ${payload}\n\n`);
+    };
+
+    const unsubMsgs = adminDb
+      .collection('communityMessages')
+      .orderBy('createdAt', 'desc')
+      .limit(Math.min(300, msgLimit * 2))
+      .onSnapshot(
+        (snap) => {
+          latestMessages = snap.docs
+            .map((d) => ({ id: d.id, ...d.data() }))
+            .slice(0, msgLimit);
+          pushSnapshot();
+        },
+        (err) => {
+          if (!closed) {
+            res.write(`event: error\ndata: ${JSON.stringify({ message: err.message })}\n\n`);
+          }
+        }
+      );
+
+    const unsubBlocked = adminDb
+      .collection(`users/${uid}/blockedUsers`)
+      .onSnapshot(
+        (snap) => {
+          blockedSet = new Set(snap.docs.map((d) => d.id));
+          pushSnapshot();
+        },
+        () => {}
+      );
+
+    const keepalive = setInterval(() => {
+      if (!closed) res.write(': keepalive\n\n');
+    }, 25_000);
+
+    req.on('close', () => {
+      closed = true;
+      clearInterval(keepalive);
+      unsubMsgs();
+      unsubBlocked();
+    });
+  });
+
+  // 7b. Community Vote Proposals list
+  app.get('/api/community/polls', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const pollsSnap = await adminDb.collection('polls').orderBy('createdAt', 'desc').limit(30).get();
+      const nowMs = Date.now();
+      const polls = await Promise.all(
+        pollsSnap.docs.map(async (p) => {
+          const d = p.data() as any;
+          const voteDoc = await adminDb.doc(`polls/${p.id}/votes/${uid}`).get();
+          const closesMs = d.closesAt ? Date.parse(d.closesAt) : null;
+          const isClosed =
+            !d.active ||
+            d.status === 'closed' ||
+            (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs);
+          const options = Array.isArray(d.options) ? d.options : [];
+          const totalVotes = options.reduce((sum: number, o: any) => sum + (o.votes || 0), 0);
+          return {
+            id: p.id,
+            ...d,
+            title: d.title || d.question,
+            description: d.description || '',
+            opensAt: d.opensAt || d.createdAt,
+            closesAt: d.closesAt || '',
+            status: isClosed ? 'closed' : 'open',
+            totalVotes,
+            myVoteOptionId: voteDoc.exists ? voteDoc.data()?.optionId : null,
+          };
+        })
+      );
+      return res.json({ polls });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 8. Community Message + Thread + 3-image/day limit + Anti-Spam + AI Moderation
+  app.post('/api/community/message', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`chat:${uid}`, 6, 30_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Anti-spam: Please wait a few seconds before posting again.',
+      });
+    }
+
+    const text = sanitizeText(req.body?.text, 1000);
+    const parentId = sanitizeText(req.body?.parentId, 128);
+    const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
+    const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+
+    if (!text) {
+      return res.status(400).json({ error: 'EMPTY_MESSAGE', message: 'Message text is required.' });
+    }
+
+    const normalized = text.toLowerCase().replace(/\s+/g, ' ');
+    const prevPost = recentChatTexts.get(uid);
+    if (prevPost && prevPost.text === normalized && Date.now() - prevPost.ts < 60_000) {
+      return res.status(429).json({
+        error: 'DUPLICATE_SPAM',
+        message: 'Duplicate repeated message blocked by anti-spam protection.',
+      });
+    }
+    recentChatTexts.set(uid, { text: normalized, ts: Date.now() });
+
+    if (imageUrl) {
+      const validStorageUrl =
+        imageUrl.startsWith('https://firebasestorage.googleapis.com/v0/b/coins-rise.firebasestorage.app/') &&
+        imageUrl.includes(`communityUploads%2F${uid}%2F`) &&
+        imageUrl.length <= 1024;
+      if (!validStorageUrl) {
+        return res.status(400).json({
+          error: 'INVALID_IMAGE_URL',
+          message: 'Image URL must originate from your verified Coins Rise Storage upload folder.',
+        });
+      }
+    }
+
+    if (imageDataUrl) {
+      const validMime = /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(imageDataUrl);
+      if (!validMime || imageDataUrl.length > 210_000) {
+        return res.status(400).json({
+          error: 'INVALID_IMAGE',
+          message: 'Images must be PNG, JPEG, or WebP and under 150KB.',
+        });
+      }
+    }
+
+    const hasImageAttachment = Boolean(imageUrl || imageDataUrl);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayKey = getAfricaLagosDateKey(now);
+
+    try {
+      const mod = await moderateContentServer(text);
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+        const userData = userSnap.data()!;
+
+        let uploadCount = userData.dailyImageUploadDate === todayKey ? userData.dailyImageUploadCount || 0 : 0;
+        if (hasImageAttachment) {
+          if (uploadCount >= MAX_COMMUNITY_IMAGES_PER_DAY) {
+            throw new Error('IMAGE_DAILY_CAP');
+          }
+          uploadCount += 1;
+        }
+
+        const msgRef = adminDb.collection('communityMessages').doc();
+        const authorCountry = getCountryByCode(userData.countryCode);
+        const msgPayload = {
+          authorUid: uid,
+          authorName: userData.displayName || `Miner ${uid.slice(0, 6)}`,
+          authorTier: (userData.tier as MiningTier) || 'plus2',
+          authorPhotoUrl: req.user!.picture || '',
+          authorAvatarId: userData.avatarId || DEFAULT_AVATAR_ID,
+          authorCountryCode: userData.countryCode || '',
+          authorCountryFlag: authorCountry?.flag || '',
+          authorVerificationBadge: (userData.verificationBadgeTier as VerificationBadgeTier) || '',
+          parentId: parentId || '',
+          text,
+          imageUrl: imageUrl || '',
+          imageDataUrl: imageDataUrl || '',
+          reactions: {},
+          moderationStatus: mod.status,
+          moderationReason: mod.reason || '',
+          reportCount: 0,
+          createdAt: nowIso,
+        };
+        tx.set(msgRef, msgPayload);
+
+        const nextApprovedCount =
+          (userData.approvedCommunityMessages || 0) + (mod.status === 'approved' ? 1 : 0);
+
+        const achMeta = await evaluateAchievementsTx(
+          tx,
+          uid,
+          {
+            miningActions: userData.miningActions || 1,
+            tapCount: userData.tapCount || 0,
+            dailyStreak: userData.dailyStreak || 0,
+            distinctVisitDays: userData.distinctVisitDays || 1,
+            successfulReferrals: userData.successfulReferrals || 0,
+            approvedCommunityMessages: nextApprovedCount,
+            tier: (userData.tier as MiningTier) || 'plus2',
+            crtBalance: userData.crtBalance || 0,
+          },
+          existingUnlockedIds,
+          nowIso
+        );
+
+        tx.update(userRef, {
+          approvedCommunityMessages: nextApprovedCount,
+          dailyImageUploadCount: uploadCount,
+          dailyImageUploadDate: todayKey,
+          completedAchievementsCount: achMeta.unlockedCount,
+          verificationBadgeTier: achMeta.verificationBadgeTier,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        return {
+          id: msgRef.id,
+          ...msgPayload,
+          remainingImagesToday: MAX_COMMUNITY_IMAGES_PER_DAY - uploadCount,
+        };
+      });
+
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'IMAGE_DAILY_CAP') {
+        return res.status(429).json({
+          error: 'IMAGE_DAILY_CAP',
+          message: 'Maximum 3 image uploads per user per day reached.',
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 9. Community Emoji Reaction
+  app.post('/api/community/react', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const messageId = sanitizeText(req.body?.messageId, 128);
+    const emoji = sanitizeText(req.body?.emoji, 8);
+    const allowedEmojis = ['🔥', '⛏️', '🪙', '👍', '🚀'];
+    if (!messageId || !allowedEmojis.includes(emoji)) {
+      return res.status(400).json({ error: 'INVALID_REACTION', message: 'Unsupported reaction.' });
+    }
+    try {
+      const updated = await adminDb.runTransaction(async (tx) => {
+        const msgRef = adminDb.doc(`communityMessages/${messageId}`);
+        const snap = await tx.get(msgRef);
+        if (!snap.exists) throw new Error('MESSAGE_NOT_FOUND');
+        const data = snap.data()!;
+        const reactions = { ...(data.reactions || {}) } as Record<string, string[]>;
+        const current = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
+        if (current.includes(uid)) {
+          reactions[emoji] = current.filter((u) => u !== uid);
+        } else {
+          reactions[emoji] = [...current, uid];
+        }
+        tx.update(msgRef, { reactions });
+        return reactions;
+      });
+      return res.json({ messageId, reactions: updated });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 10. Community Report
+  app.post('/api/community/report', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const messageId = sanitizeText(req.body?.messageId, 128);
+    const reason = sanitizeText(req.body?.reason, 240);
+    if (!messageId || !reason) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Message ID and reason required.' });
+    }
+    try {
+      const nowIso = new Date().toISOString();
+      await adminDb.collection('communityReports').add({
+        reporterUid: uid,
+        messageId,
+        reason,
+        status: 'open',
+        createdAt: nowIso,
+      });
+      await adminDb.doc(`communityMessages/${messageId}`).update({
+        reportCount: FieldValue.increment(1),
+      });
+      return res.json({ reported: true });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 10b. Edit Own Community Message
+  app.patch('/api/community/message/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const messageId = sanitizeText(req.params.id, 128);
+    const newText = sanitizeText(req.body?.text, 1000);
+    if (!messageId || !newText) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Message ID and updated text are required.' });
+    }
+    try {
+      const msgRef = adminDb.doc(`communityMessages/${messageId}`);
+      const snap = await msgRef.get();
+      if (!snap.exists) return res.status(404).json({ error: 'MESSAGE_NOT_FOUND', message: 'Message not found.' });
+      const data = snap.data()!;
+      const adminCaller = await isUserAdmin(req.user, uid);
+      if (data.authorUid !== uid && !adminCaller) {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'You can only edit your own messages.' });
+      }
+      const mod = await moderateContentServer(newText);
+      const nowIso = new Date().toISOString();
+      await msgRef.update({
+        text: newText,
+        moderationStatus: mod.status,
+        moderationReason: mod.reason || '',
+        editedAt: nowIso,
+      });
+      return res.json({ id: messageId, text: newText, moderationStatus: mod.status, editedAt: nowIso });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 10c. Delete Own Community Message OR Admin Delete Any User Message + Uploaded Image
+  app.delete('/api/community/message/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const messageId = sanitizeText(req.params.id, 128);
+    if (!messageId) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Message ID is required.' });
+    }
+    try {
+      const msgRef = adminDb.doc(`communityMessages/${messageId}`);
+      const snap = await msgRef.get();
+      if (!snap.exists) return res.status(404).json({ error: 'MESSAGE_NOT_FOUND', message: 'Message not found.' });
+      const data = snap.data()!;
+      const adminCaller = await isUserAdmin(req.user, uid);
+      if (data.authorUid !== uid && !adminCaller) {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'You can only delete your own messages.' });
+      }
+
+      if (data.imageUrl) {
+        await deleteStorageUrlIfOwned(data.imageUrl);
+      }
+
+      const repliesSnap = await adminDb
+        .collection('communityMessages')
+        .where('parentId', '==', messageId)
+        .get();
+      for (const rDoc of repliesSnap.docs) {
+        const rData = rDoc.data();
+        if (rData.imageUrl) await deleteStorageUrlIfOwned(rData.imageUrl);
+        await rDoc.ref.delete();
+      }
+
+      await msgRef.delete();
+
+      if (adminCaller && data.authorUid !== uid) {
+        await adminDb.collection('auditLogs').add({
+          adminUid: uid,
+          action: 'ADMIN_DELETE_MESSAGE',
+          messageId,
+          targetAuthorUid: data.authorUid || '',
+          hadImage: Boolean(data.imageUrl || data.imageDataUrl),
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      return res.json({ deleted: true, id: messageId, deletedByAdmin: adminCaller && data.authorUid !== uid });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 10d. Admin or Owner: Remove Uploaded Image from a Community Message
+  app.delete('/api/community/message/:id/image', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const messageId = sanitizeText(req.params.id, 128);
+    if (!messageId) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Message ID is required.' });
+    }
+    try {
+      const msgRef = adminDb.doc(`communityMessages/${messageId}`);
+      const snap = await msgRef.get();
+      if (!snap.exists) return res.status(404).json({ error: 'MESSAGE_NOT_FOUND', message: 'Message not found.' });
+      const data = snap.data()!;
+      const adminCaller = await isUserAdmin(req.user, uid);
+      if (data.authorUid !== uid && !adminCaller) {
+        return res.status(403).json({
+          error: 'FORBIDDEN',
+          message: 'Only the author or an administrator can delete uploaded images.',
+        });
+      }
+
+      if (data.imageUrl) {
+        await deleteStorageUrlIfOwned(data.imageUrl);
+      }
+      await msgRef.update({
+        imageUrl: '',
+        imageDataUrl: '',
+        editedAt: new Date().toISOString(),
+      });
+
+      if (adminCaller && data.authorUid !== uid) {
+        await adminDb.collection('auditLogs').add({
+          adminUid: uid,
+          action: 'ADMIN_DELETE_MESSAGE_IMAGE',
+          messageId,
+          targetAuthorUid: data.authorUid || '',
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      return res.json({ removedImage: true, id: messageId });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 11. Poll / Proposal Vote (1 account / 1 vote server-enforced)
+  app.post('/api/community/poll/vote', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const pollId = sanitizeText(req.body?.pollId, 128);
+    const optionId = sanitizeText(req.body?.optionId, 64);
+    if (!pollId || !optionId) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Poll ID and option ID required.' });
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    try {
+      const result = await adminDb.runTransaction(async (tx) => {
+        const pollRef = adminDb.doc(`polls/${pollId}`);
+        const voteRef = adminDb.doc(`polls/${pollId}/votes/${uid}`);
+        const [pollSnap, voteSnap] = await Promise.all([tx.get(pollRef), tx.get(voteRef)]);
+        if (!pollSnap.exists) throw new Error('POLL_NOT_FOUND');
+        const pollData = pollSnap.data()!;
+        const closesMs = pollData.closesAt ? Date.parse(pollData.closesAt) : null;
+        if (
+          !pollData.active ||
+          pollData.status === 'closed' ||
+          (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs)
+        ) {
+          throw new Error('POLL_CLOSED');
+        }
+        if (voteSnap.exists && !pollData.allowVoteChange) {
+          throw new Error('ALREADY_VOTED');
+        }
+        const options = (pollData.options || []) as Array<{ id: string; label: string; votes: number }>;
+        if (!options.some((o) => o.id === optionId)) throw new Error('INVALID_OPTION');
+
+        const previousOptionId = voteSnap.exists ? voteSnap.data()?.optionId : null;
+        const nextOptions = options.map((o) => {
+          let count = o.votes || 0;
+          if (previousOptionId && o.id === previousOptionId) count = Math.max(0, count - 1);
+          if (o.id === optionId) count += 1;
+          return { ...o, votes: count };
+        });
+
+        tx.update(pollRef, { options: nextOptions });
+        tx.set(voteRef, { voterUid: uid, optionId, votedAt: nowIso });
+        return { pollId, options: nextOptions, myVoteOptionId: optionId };
+      });
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ALREADY_VOTED') {
+        return res.status(409).json({ error: 'ALREADY_VOTED', message: 'One vote per account is enforced.' });
+      }
+      if (msg === 'POLL_CLOSED') {
+        return res.status(400).json({ error: 'POLL_CLOSED', message: 'Voting for this proposal is closed.' });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 12. CoinGecko Crypto Market Proxy
+  app.get('/api/market/assets', async (_req: Request, res: Response) => {
+    const apiKey = process.env.COINGECKO_API_KEY?.trim();
+    if (!apiKey) {
+      return res.json({
+        configured: false,
+        setupRequired: true,
+        message:
+          'CoinGecko Crypto API requires the COINGECKO_API_KEY server secret. Add COINGECKO_API_KEY in AI Studio Secrets to enable live BTC, ETH, and top-asset price cards.',
+        assets: [],
+      });
+    }
+
+    if (marketCache && Date.now() - marketCache.fetchedAt < 60_000) {
+      return res.json({
+        configured: true,
+        setupRequired: false,
+        cached: true,
+        updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+        assets: marketCache.assets,
+      });
+    }
+
+    try {
+      const ids = MARKET_ASSET_IDS.join(',');
+      const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
+        ids
+      )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
+
+      let resp = await fetch(url, {
+        headers: {
+          accept: 'application/json',
+          'x-cg-demo-api-key': apiKey,
+        },
+      });
+
+      if (resp.status === 401 || resp.status === 403) {
+        const proUrl = `https://pro-api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
+          ids
+        )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
+        resp = await fetch(proUrl, {
+          headers: {
+            accept: 'application/json',
+            'x-cg-pro-api-key': apiKey,
+          },
+        });
+      }
+
+      if (!resp.ok) {
+        return res.status(502).json({
+          configured: true,
+          setupRequired: false,
+          error: 'COINGECKO_UPSTREAM_ERROR',
+          message: `CoinGecko API returned HTTP ${resp.status}. Check your API plan or rate limits.`,
+          assets: marketCache?.assets || [],
+        });
+      }
+
+      const assets = (await resp.json()) as any[];
+      marketCache = { fetchedAt: Date.now(), assets };
+      return res.json({
+        configured: true,
+        setupRequired: false,
+        cached: false,
+        updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+        assets,
+      });
+    } catch (err) {
+      return res.status(502).json({
+        configured: true,
+        setupRequired: false,
+        error: 'COINGECKO_FETCH_FAILED',
+        message: err instanceof Error ? err.message : 'Unable to reach CoinGecko.',
+        assets: marketCache?.assets || [],
+      });
+    }
+  });
+
+  // 13. $5 Plus 10 Payment Intent & Verified Webhook
+  app.post('/api/payments/create-intent', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const providerKey = process.env.PAYMENT_PROVIDER_KEY?.trim();
+    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET?.trim();
+    const nowIso = new Date().toISOString();
+
+    if (!providerKey || !webhookSecret) {
+      return res.status(503).json({
+        configured: false,
+        setupRequired: true,
+        requiredSecrets: ['PAYMENT_PROVIDER_KEY', 'PAYMENT_WEBHOOK_SECRET'],
+        webhookEndpoint: '/api/payments/webhook',
+        message:
+          'Payment provider credentials are not yet configured. Add PAYMENT_PROVIDER_KEY and PAYMENT_WEBHOOK_SECRET in server Secrets and point your provider webhook to /api/payments/webhook.',
+      });
+    }
+
+    try {
+      const intentRef = adminDb.collection(`users/${uid}/paymentIntents`).doc();
+      await intentRef.set({
+        userId: uid,
+        amountUsd: 5,
+        currency: 'USD',
+        targetTier: 'plus10',
+        status: 'pending',
+        providerReference: `cr_p10_${intentRef.id}`,
+        createdAt: nowIso,
+      });
+      return res.json({
+        configured: true,
+        intentId: intentRef.id,
+        amountUsd: 5,
+        status: 'pending',
+        providerReference: `cr_p10_${intentRef.id}`,
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/payments/webhook', async (req: Request, res: Response) => {
+    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET?.trim();
+    if (!webhookSecret) {
+      return res.status(503).json({ error: 'PAYMENT_WEBHOOK_NOT_CONFIGURED' });
+    }
+
+    const sig = String(req.headers['x-coinsrise-signature'] || req.headers['stripe-signature'] || '');
+    const expected = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(JSON.stringify(req.body || {}))
+      .digest('hex');
+
+    if (!sig || sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+      return res.status(401).json({ error: 'INVALID_SIGNATURE' });
+    }
+
+    const uid = sanitizeText(req.body?.userId, 128);
+    const providerRef = sanitizeText(req.body?.providerReference, 160);
+    const amountUsd = Number(req.body?.amountUsd || 0);
+    if (!uid || !providerRef || amountUsd < 5) {
+      return res.status(400).json({ error: 'INVALID_PAYMENT_PAYLOAD' });
+    }
+
+    const nowIso = new Date().toISOString();
+    try {
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
+
+      await adminDb.runTransaction(async (tx) => {
+        const receiptRef = adminDb.doc(`users/${uid}/paymentIntents/${providerRef}`);
+        const receiptSnap = await tx.get(receiptRef);
+        if (receiptSnap.exists && receiptSnap.data()?.status === 'verified') {
+          return;
+        }
+
+        const userRef = adminDb.doc(`users/${uid}`);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists) throw new Error('USER_NOT_FOUND');
+        const userData = userSnap.data()!;
+
+        const settlement = calculateMiningSettlement(userData, Date.now());
+        const prevBalance = Number(userData.crtBalance || 0);
+        const nextBalance = addCrtExact(prevBalance, settlement.accruedCrt);
+        const nextAccumulatedMining = addCrtExact(
+          Number(userData.accumulatedMiningEarnings || 0),
+          settlement.accruedCrt
+        );
+
+        tx.set(
+          receiptRef,
+          {
+            userId: uid,
+            amountUsd: 5,
+            status: 'verified',
+            providerReference: providerRef,
+            verifiedAt: nowIso,
+            createdAt: receiptSnap.exists ? receiptSnap.data()?.createdAt : nowIso,
+          },
+          { merge: true }
+        );
+
+        const achMeta = await evaluateAchievementsTx(
+          tx,
+          uid,
+          {
+            miningActions: userData.miningActions || 1,
+            tapCount: userData.tapCount || 0,
+            dailyStreak: userData.dailyStreak || 0,
+            distinctVisitDays: userData.distinctVisitDays || 1,
+            successfulReferrals: userData.successfulReferrals || 0,
+            approvedCommunityMessages: userData.approvedCommunityMessages || 0,
+            tier: 'plus10',
+            crtBalance: nextBalance,
+          },
+          existingUnlockedIds,
+          nowIso
+        );
+
+        tx.update(userRef, {
+          crtBalance: nextBalance,
+          tier: 'plus10',
+          miningRatePerSec: TIER_CONFIG.plus10.ratePerSec,
+          lastSettledAt: nowIso,
+          accumulatedMiningEarnings: nextAccumulatedMining,
+          miningStatus: 'active',
+          miningProgression: buildMiningProgression({
+            tier: 'plus10',
+            miningStartedAt: userData.miningStartedAt || userData.createdAt || nowIso,
+            plus5UnlockedAt: userData.plus5UnlockedAt || '',
+            plus10UpgradedAt: nowIso,
+          }),
+          plus10UpgradedAt: nowIso,
+          completedAchievementsCount: achMeta.unlockedCount,
+          verificationBadgeTier: achMeta.verificationBadgeTier,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        if (settlement.accruedCrt >= 0.000000001) {
+          const autoLedgerRef = adminDb.collection(`users/${uid}/ledger`).doc();
+          tx.set(autoLedgerRef, {
+            transactionId: autoLedgerRef.id,
+            userId: uid,
+            eventType: 'auto_mining',
+            amount: settlement.accruedCrt,
+            timestamp: nowIso,
+            sourceId: `auto_before_plus10_${providerRef}`,
+            status: 'approved',
+            description: 'Pre-upgrade automatic mining settlement',
+            previousBalance: prevBalance,
+            newBalance: nextBalance,
+            balanceAfter: nextBalance,
+          });
+        }
+
+        const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc(`plus10_${providerRef}`);
+        tx.set(ledgerRef, {
+          transactionId: ledgerRef.id,
+          userId: uid,
+          eventType: 'upgrade_payment',
+          amount: 0,
+          timestamp: nowIso,
+          sourceId: providerRef,
+          status: 'approved',
+          description: 'Verified $5 Plus 10 upgrade payment activated (0.000000010 CRT/sec)',
+          previousBalance: nextBalance,
+          newBalance: nextBalance,
+          balanceAfter: nextBalance,
+        });
+      });
+
+      return res.json({ verified: true, providerReference: providerRef });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 14. Redeem Request
+  app.post('/api/redeem/request', requireAuth, async (_req: AuthedRequest, res: Response) => {
+    try {
+      const configSnap = await adminDb.doc('config/platform').get();
+      const redemptionEnabled = Boolean(configSnap.exists && configSnap.data()?.redemptionEnabled);
+      if (!redemptionEnabled) {
+        return res.status(503).json({
+          configured: false,
+          setupRequired: true,
+          message:
+            'Redemptions are currently unavailable until the platform owner configures treasury funding, compliance rules, and a verified payout provider.',
+        });
+      }
+      return res.status(503).json({
+        configured: false,
+        setupRequired: true,
+        message: 'Payout provider webhook integration is required before processing redemptions.',
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 15. Support Ticket
+  const PRIVATE_SUPPORT_ADMIN_EMAIL =
+    process.env.SUPPORT_ADMIN_EMAIL?.trim() || 'oniyetaofiqishola11@gmail.com';
+
+  async function sendSupportTicketEmail(payload: {
+    ticketId: string;
+    subject: string;
+    category: string;
+    message: string;
+    displayName: string;
+    uid: string;
+    isAnonymous?: boolean;
+    createdAt: string;
+  }): Promise<{ delivered: boolean; status: 'sent' | 'not_configured' | 'failed'; reason?: string }> {
+    const recipient = PRIVATE_SUPPORT_ADMIN_EMAIL;
+    if (!recipient) {
+      return { delivered: false, status: 'not_configured', reason: 'Support recipient not configured.' };
+    }
+
+    const emailSubject = `New Coins Rise Support Request – ${payload.category}`;
+    const accountTypeLabel = payload.isAnonymous ? 'Anonymous Session' : 'Linked Account';
+    const submittedFormatted = (() => {
+      try {
+        return (
+          new Date(payload.createdAt).toLocaleString('en-US', {
+            timeZone: 'UTC',
+            year: 'numeric',
+            month: 'short',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true,
+          }) + ' UTC'
+        );
+      } catch {
+        return payload.createdAt;
+      }
+    })();
+
+    const textBody = [
+      'Coins Rise Help & Support Request',
+      `Ticket Reference ID: ${payload.ticketId}`,
+      `Support Subject: ${payload.subject}`,
+      `Category: ${payload.category}`,
+      `User Display Name: ${payload.displayName || 'Not provided'}`,
+      `Account / Session ID (${accountTypeLabel}): ${payload.uid}`,
+      `Submission Date & Time: ${submittedFormatted} (${payload.createdAt})`,
+      '',
+      'Full Message / Description:',
+      payload.message,
+    ].join('\n');
+
+    const escapeHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    const htmlBody = `
+      <div style="font-family:sans-serif;background:#0b0906;color:#f5f0e6;padding:24px;border:1px solid #f5b726;border-radius:12px;">
+        <h2 style="color:#f5b726;margin-top:0;">New Coins Rise Support Request</h2>
+        <p><strong>Ticket Reference ID:</strong> ${escapeHtml(payload.ticketId)}</p>
+        <p><strong>Subject:</strong> ${escapeHtml(payload.subject)}</p>
+        <p><strong>Category:</strong> ${escapeHtml(payload.category)}</p>
+        <p><strong>User Display Name:</strong> ${escapeHtml(payload.displayName || 'Not provided')}</p>
+        <p><strong>Account / Session ID (${escapeHtml(accountTypeLabel)}):</strong> ${escapeHtml(payload.uid)}</p>
+        <p><strong>Submission Date &amp; Time:</strong> ${escapeHtml(submittedFormatted)} (${escapeHtml(payload.createdAt)})</p>
+        <hr style="border-color:#3a2d14;margin:16px 0;" />
+        <p style="font-weight:bold;color:#fde68a;margin-bottom:6px;">Message / Description:</p>
+        <p style="white-space:pre-wrap;line-height:1.6;">${escapeHtml(payload.message)}</p>
+      </div>
+    `;
+
+    const web3FormsKey = process.env.WEB3FORMS_ACCESS_KEY?.trim() || '';
+    if (web3FormsKey) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        const resp = await fetch('https://api.web3forms.com/submit', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            access_key: web3FormsKey,
+            subject: emailSubject,
+            from_name: 'Coins Rise Help & Support',
+            name: payload.displayName || 'Coins Rise User',
+            category: payload.category,
+            ticket_subject: payload.subject,
+            ticket_id: payload.ticketId,
+            user_id: payload.uid,
+            submitted_at: submittedFormatted,
+            message: textBody,
+          }),
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer));
+
+        const rawText = await resp.text().catch(() => '');
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          parsed = null;
+        }
+
+        if (resp.ok && parsed?.success === true) {
+          return { delivered: true, status: 'sent' };
+        }
+
+        const isCloudflareChallenge =
+          resp.status === 403 &&
+          (rawText.includes('__cf_chl_opt') || rawText.includes('Just a moment') || !parsed);
+        const reason = isCloudflareChallenge
+          ? 'Web3Forms blocked server-side delivery (HTTP 403 Cloudflare protection; server-side Web3Forms requires Pro IP whitelisting).'
+          : typeof parsed?.message === 'string' && parsed.message.trim()
+            ? `Web3Forms rejected delivery: ${parsed.message.trim()}`
+            : `Web3Forms delivery failed (HTTP ${resp.status}).`;
+        console.error('Support ticket Web3Forms delivery error:', resp.status, reason);
+        return { delivered: false, status: 'failed', reason };
+      } catch (err) {
+        console.error('Support ticket Web3Forms request error:', err);
+        return { delivered: false, status: 'failed', reason: 'Web3Forms connection error.' };
+      }
+    }
+
+    const smtpUser = process.env.SMTP_USER?.trim() || '';
+    const smtpPass = process.env.SMTP_PASS?.trim() || '';
+    const smtpHost = process.env.SMTP_HOST?.trim() || (smtpUser ? 'smtp.gmail.com' : '');
+    const smtpPort = Number(process.env.SMTP_PORT || 465);
+
+    if (smtpHost && smtpUser && smtpPass) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpPort === 465,
+          auth: { user: smtpUser, pass: smtpPass },
+          connectionTimeout: 10_000,
+          greetingTimeout: 10_000,
+          socketTimeout: 15_000,
+        });
+        await transporter.sendMail({
+          from: process.env.SUPPORT_FROM_EMAIL?.trim() || `Coins Rise Support <${smtpUser}>`,
+          to: recipient,
+          subject: emailSubject,
+          text: textBody,
+          html: htmlBody,
+        });
+        return { delivered: true, status: 'sent' };
+      } catch (err) {
+        console.error('Support ticket SMTP delivery error:', err);
+        return { delivered: false, status: 'failed', reason: 'SMTP provider rejected or timed out.' };
+      }
+    }
+
+    const resendKey = process.env.RESEND_API_KEY?.trim() || '';
+    if (resendKey) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10_000);
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${resendKey}`,
+          },
+          body: JSON.stringify({
+            from: process.env.SUPPORT_FROM_EMAIL?.trim() || 'Coins Rise Support <onboarding@resend.dev>',
+            to: [recipient],
+            subject: emailSubject,
+            text: textBody,
+            html: htmlBody,
+          }),
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer));
+        if (resp.ok) {
+          return { delivered: true, status: 'sent' };
+        }
+        const errBody = await resp.text().catch(() => '');
+        console.error('Support ticket Resend error:', resp.status, errBody);
+        return { delivered: false, status: 'failed', reason: `Email API error (${resp.status}).` };
+      } catch (err) {
+        console.error('Support ticket Resend delivery error:', err);
+        return { delivered: false, status: 'failed', reason: 'Email API connection error.' };
+      }
+    }
+
+    return {
+      delivered: false,
+      status: 'not_configured',
+      reason: 'Server email provider credentials (WEB3FORMS_ACCESS_KEY, SMTP_USER/SMTP_PASS, or RESEND_API_KEY) are not configured.',
+    };
+  }
+
+  app.post('/api/support/ticket', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`support:${uid}`, 5, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many support requests submitted recently. Please wait briefly before trying again.',
+      });
+    }
+    const subject = sanitizeText(req.body?.subject, 120);
+    const rawCategory = sanitizeText(req.body?.category, 80);
+    const category = isValidSupportCategory(rawCategory) ? rawCategory : '';
+    const message = sanitizeText(req.body?.message, 3000);
+    const rawReqId = sanitizeText(req.body?.clientRequestId, 80);
+    const clientRequestId = /^[a-zA-Z0-9_-]{4,80}$/.test(rawReqId) ? rawReqId : '';
+
+    if (!category) {
+      return res.status(400).json({ error: 'INVALID_CATEGORY', message: 'Please select a valid support category.' });
+    }
+    if (subject.length < 2 || message.length < 10) {
+      return res.status(400).json({
+        error: 'INVALID_TICKET',
+        message: 'Please enter a subject and a detailed description (at least 10 characters).',
+      });
+    }
+
+    const fingerprint = `${category.toLowerCase()}|${subject.toLowerCase()}|${message.toLowerCase()}`;
+    const prevTicket = recentSupportTickets.get(uid);
+    if (prevTicket && prevTicket.fingerprint === fingerprint && Date.now() - prevTicket.ts < 120_000) {
+      return res.status(409).json({
+        error: 'DUPLICATE_REQUEST',
+        message: 'This identical support request was just submitted. Check Your Tickets below.',
+      });
+    }
+
+    if (clientRequestId) {
+      const idemKey = `support:${uid}:${clientRequestId}`;
+      const seenAt = idempotencySeen.get(idemKey);
+      if (seenAt && Date.now() - seenAt < 10 * 60_000) {
+        return res.status(409).json({ error: 'DUPLICATE_REQUEST', message: 'Duplicate ticket submission ignored.' });
+      }
+      idempotencySeen.set(idemKey, Date.now());
+    }
+
+    try {
+      const nowIso = new Date().toISOString();
+      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      const userData = userSnap.exists ? userSnap.data() : undefined;
+      const displayName = sanitizeText(userData?.displayName, 48) || `Miner ${uid.slice(0, 6).toUpperCase()}`;
+      const isAnonymous = userData?.isAnonymous !== false;
+
+      if (clientRequestId) {
+        const existingSnap = await adminDb
+          .collection('supportTickets')
+          .where('userId', '==', uid)
+          .where('clientRequestId', '==', clientRequestId)
+          .limit(1)
+          .get();
+        if (!existingSnap.empty) {
+          return res.status(409).json({
+            error: 'DUPLICATE_REQUEST',
+            message: 'This support request has already been saved.',
+          });
+        }
+      }
+
+      const ref = await adminDb.collection('supportTickets').add({
+        userId: uid,
+        displayName,
+        subject,
+        category,
+        message,
+        status: 'open',
+        emailDelivered: false,
+        emailDeliveryStatus: 'pending',
+        clientRequestId: clientRequestId || '',
+        createdAt: nowIso,
+      });
+
+      recentSupportTickets.set(uid, { fingerprint, ts: Date.now() });
+
+      const emailResult = await sendSupportTicketEmail({
+        ticketId: ref.id,
+        subject,
+        category,
+        message,
+        displayName,
+        uid,
+        isAnonymous,
+        createdAt: nowIso,
+      });
+
+      await ref.update({
+        emailDelivered: emailResult.delivered,
+        emailDeliveryStatus: emailResult.status,
+        emailLastAttemptAt: new Date().toISOString(),
+      });
+
+      if (!emailResult.delivered) {
+        const isNotConfigured = emailResult.status === 'not_configured';
+        return res.status(isNotConfigured ? 503 : 502).json({
+          error: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
+          message: isNotConfigured
+            ? 'Your ticket was saved under Your Tickets (Open), but server email delivery requires WEB3FORMS_ACCESS_KEY or SMTP/Resend credentials to be configured.'
+            : `Your ticket was saved under Your Tickets (Open), but email delivery failed. ${emailResult.reason || 'Please retry from Your Tickets.'}`,
+          ticketId: ref.id,
+          status: 'open',
+          createdAt: nowIso,
+          emailDelivered: false,
+          emailDeliveryStatus: emailResult.status,
+        });
+      }
+
+      return res.json({
+        ticketId: ref.id,
+        status: 'open',
+        createdAt: nowIso,
+        emailDelivered: true,
+        emailDeliveryStatus: 'sent',
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/support/ticket/:id/retry-email', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const ticketId = sanitizeText(req.params.id, 128);
+    if (!ticketId || !/^[a-zA-Z0-9_-]{1,128}$/.test(ticketId)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid ticket ID.' });
+    }
+    if (!checkRateLimit(`support_retry:${uid}`, 5, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many retry attempts. Please wait a moment.',
+      });
+    }
+    try {
+      const ticketRef = adminDb.doc(`supportTickets/${ticketId}`);
+      const ticketSnap = await ticketRef.get();
+      if (!ticketSnap.exists) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'Support ticket not found.' });
+      }
+      const data = ticketSnap.data()!;
+      if (data.userId !== uid) {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'You can only retry your own tickets.' });
+      }
+      if (data.emailDelivered === true) {
+        return res.json({
+          ticketId,
+          status: data.status || 'open',
+          emailDelivered: true,
+          emailDeliveryStatus: 'sent',
+        });
+      }
+
+      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      const userData = userSnap.exists ? userSnap.data() : undefined;
+      const emailResult = await sendSupportTicketEmail({
+        ticketId,
+        subject: sanitizeText(data.subject, 120),
+        category: sanitizeText(data.category, 80),
+        message: sanitizeText(data.message, 3000),
+        displayName: sanitizeText(data.displayName, 48) || `Miner ${uid.slice(0, 6).toUpperCase()}`,
+        uid,
+        isAnonymous: userData?.isAnonymous !== false,
+        createdAt: String(data.createdAt || new Date().toISOString()),
+      });
+
+      await ticketRef.update({
+        emailDelivered: emailResult.delivered,
+        emailDeliveryStatus: emailResult.status,
+        emailLastAttemptAt: new Date().toISOString(),
+      });
+
+      if (!emailResult.delivered) {
+        const isNotConfigured = emailResult.status === 'not_configured';
+        return res.status(isNotConfigured ? 503 : 502).json({
+          error: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
+          message: isNotConfigured
+            ? 'Email delivery is still waiting for server email provider configuration (WEB3FORMS_ACCESS_KEY or SMTP/Resend).'
+            : `Email delivery retry failed. ${emailResult.reason || 'Your ticket remains safely saved.'}`,
+          ticketId,
+          status: data.status || 'open',
+          emailDelivered: false,
+          emailDeliveryStatus: emailResult.status,
+        });
+      }
+
+      return res.json({
+        ticketId,
+        status: data.status || 'open',
+        emailDelivered: true,
+        emailDeliveryStatus: 'sent',
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 15b. Verified User-Scoped Reads & Preference Updates
+  app.get('/api/user/ledger', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const rawLimit = Number(req.query?.limit || 40);
+    const pageSize = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 40;
+    const beforeTs = sanitizeText(req.query?.before, 64);
+    try {
+      let q: FirebaseFirestore.Query = adminDb
+        .collection(`users/${uid}/ledger`)
+        .orderBy('timestamp', 'desc');
+      if (beforeTs) {
+        q = q.where('timestamp', '<', beforeTs);
+      }
+      const snap = await q.limit(pageSize).get();
+      const entries = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const lastEntry = entries[entries.length - 1] as any;
+      return res.json({
+        entries,
+        hasMore: snap.docs.length === pageSize,
+        nextCursor: lastEntry?.timestamp || null,
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/user/referrals', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const snap = await adminDb
+        .collection(`users/${uid}/referrals`)
+        .orderBy('createdAt', 'desc')
+        .limit(50)
+        .get();
+      const referrals = snap.docs.map((d) => {
+        const r = d.data() as Record<string, any>;
+        return {
+          id: d.id,
+          referredName: r.referredName || `Miner ${String(r.referredUid || d.id).slice(0, 6).toUpperCase()}`,
+          status: r.status || 'pending',
+          eligibleEarnings: Number(r.eligibleEarnings || 0),
+          commissionEarned: Number(r.commissionEarned || 0),
+          createdAt: r.createdAt || '',
+          qualifiedAt: r.qualifiedAt || '',
+          updatedAt: r.updatedAt || r.createdAt || '',
+        };
+      });
+      return res.json({ referrals });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/user/redemptions', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const snap = await adminDb
+        .collection(`users/${uid}/redemptions`)
+        .orderBy('createdAt', 'desc')
+        .limit(20)
+        .get();
+      return res.json({ redemptions: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/user/daily-claims', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const snap = await adminDb
+        .collection(`users/${uid}/dailyClaims`)
+        .orderBy('claimedAt', 'desc')
+        .limit(14)
+        .get();
+      return res.json({ claims: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/user/achievements', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const snap = await adminDb.collection(`users/${uid}/achievements`).get();
+      return res.json({ achievements: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/user/tasks', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const snap = await adminDb.collection(`users/${uid}/tasks`).get();
+      return res.json({ tasks: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/user/notifications', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const snap = await adminDb
+        .collection(`users/${uid}/notifications`)
+        .orderBy('createdAt', 'desc')
+        .limit(15)
+        .get();
+      return res.json({ notifications: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/user/notifications/read', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const notifId = sanitizeText(req.body?.id, 128);
+    if (!notifId || !/^[a-zA-Z0-9_-]{1,128}$/.test(notifId)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid notification ID.' });
+    }
+    try {
+      const ref = adminDb.doc(`users/${uid}/notifications/${notifId}`);
+      const snap = await ref.get();
+      if (!snap.exists || snap.data()?.userId !== uid) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'Notification not found.' });
+      }
+      await ref.update({ read: true });
+      return res.json({ ok: true, id: notifId });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/user/preferences', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const updates: Record<string, any> = { updatedAt: FieldValue.serverTimestamp() };
+    if (req.body?.displayName !== undefined) {
+      const name = sanitizeText(req.body.displayName, 48);
+      if (!name) {
+        return res.status(400).json({ error: 'INVALID_DISPLAY_NAME', message: 'Display name must be 1–48 characters.' });
+      }
+      updates.displayName = name;
+    }
+    if (req.body?.gender !== undefined) {
+      const gender = sanitizeText(req.body.gender, 24);
+      if (!['', 'male', 'female', 'prefer_not_to_say'].includes(gender)) {
+        return res.status(400).json({ error: 'INVALID_GENDER', message: 'Unsupported gender value.' });
+      }
+      updates.gender = gender;
+    }
+    if (req.body?.countryCode !== undefined) {
+      const rawCode = sanitizeText(req.body.countryCode, 4).toUpperCase();
+      if (rawCode && !getCountryByCode(rawCode)) {
+        return res.status(400).json({ error: 'INVALID_COUNTRY', message: 'Invalid country selection.' });
+      }
+      updates.countryCode = rawCode;
+    }
+    if (req.body?.avatarId !== undefined) {
+      const rawAvatar = sanitizeText(req.body.avatarId, 48);
+      if (rawAvatar && !isValidAvatarId(rawAvatar)) {
+        return res.status(400).json({ error: 'INVALID_AVATAR', message: 'Invalid mining avatar selection.' });
+      }
+      updates.avatarId = rawAvatar || DEFAULT_AVATAR_ID;
+    }
+    if (typeof req.body?.soundEnabled === 'boolean') updates.soundEnabled = req.body.soundEnabled;
+    if (typeof req.body?.reducedMotion === 'boolean') updates.reducedMotion = req.body.reducedMotion;
+    if (typeof req.body?.notificationsEnabled === 'boolean') updates.notificationsEnabled = req.body.notificationsEnabled;
+    if (typeof req.body?.tourCompleted === 'boolean') updates.tourCompleted = req.body.tourCompleted;
+    if (typeof req.body?.tourVersion === 'string') {
+      updates.tourVersion = sanitizeText(req.body.tourVersion, 16) || '2.0';
+    }
+    if (typeof req.body?.plus5CelebrationShown === 'boolean') {
+      updates.plus5CelebrationShown = req.body.plus5CelebrationShown;
+    }
+
+    try {
+      const userRef = adminDb.doc(`users/${uid}`);
+      await userRef.update(updates);
+      const freshSnap = await userRef.get();
+      return res.json({
+        ok: true,
+        user: freshSnap.exists ? { uid, ...freshSnap.data() } : undefined,
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/user/support-tickets', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    try {
+      const snap = await adminDb
+        .collection('supportTickets')
+        .where('userId', '==', uid)
+        .get();
+      const tickets = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+      return res.json({ tickets });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/user/block', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const blockedUid = sanitizeText(req.body?.blockedUid, 128);
+    if (!blockedUid || blockedUid === uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(blockedUid)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid target user ID.' });
+    }
+    try {
+      await adminDb.doc(`users/${uid}/blockedUsers/${blockedUid}`).set({
+        userId: uid,
+        blockedUid,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      return res.json({ ok: true, blockedUid });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 16. Admin Controls
+  async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+    if (!req.user) return res.status(401).json({ error: 'UNAUTHORIZED' });
+    try {
+      const ok = await isUserAdmin(req.user, req.user.uid);
+      if (!ok) {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'Admin privileges required.' });
+      }
+      return next();
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  }
+
+  app.post('/api/admin/config', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+    const nowIso = new Date().toISOString();
+    const updates = {
+      crtToUsdPolicyEnabled: Boolean(req.body?.crtToUsdPolicyEnabled),
+      crtToUsdLabel: sanitizeText(req.body?.crtToUsdLabel, 120) || 'Estimated value unavailable',
+      dailyResetTimezone: sanitizeText(req.body?.dailyResetTimezone, 40) || DAILY_RESET_TIMEZONE,
+      redemptionEnabled: Boolean(req.body?.redemptionEnabled),
+      updatedAt: nowIso,
+    };
+    try {
+      await adminDb.doc('config/platform').set(updates, { merge: true });
+      await adminDb.collection('auditLogs').add({
+        adminUid: req.user!.uid,
+        action: 'UPDATE_PLATFORM_CONFIG',
+        changes: updates,
+        createdAt: nowIso,
+      });
+      return res.json({ ok: true, config: updates });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/admin/poll', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+    const title = sanitizeText(req.body?.title || req.body?.question, 160);
+    const description = sanitizeText(req.body?.description, 1000);
+    const question = sanitizeText(req.body?.question || req.body?.title, 200);
+    const opensAt = sanitizeText(req.body?.opensAt, 40) || new Date().toISOString();
+    const closesAt = sanitizeText(req.body?.closesAt, 40);
+    const rawOptions = Array.isArray(req.body?.options) ? req.body.options : [];
+    const options = rawOptions
+      .map((label: unknown, i: number) => ({
+        id: `opt_${i + 1}`,
+        label: sanitizeText(label, 80),
+        votes: 0,
+      }))
+      .filter((o: any) => o.label.length > 0);
+    if (!question || options.length < 2) {
+      return res.status(400).json({
+        error: 'INVALID_POLL',
+        message: 'Proposal title/question and at least 2 options required.',
+      });
+    }
+    const nowIso = new Date().toISOString();
+    try {
+      const ref = await adminDb.collection('polls').add({
+        title,
+        description,
+        question,
+        opensAt,
+        closesAt,
+        status: 'open',
+        options,
+        allowVoteChange: Boolean(req.body?.allowVoteChange),
+        active: true,
+        createdAt: nowIso,
+      });
+      await adminDb.collection('auditLogs').add({
+        adminUid: req.user!.uid,
+        action: 'CREATE_POLL',
+        pollId: ref.id,
+        createdAt: nowIso,
+      });
+      return res.json({ pollId: ref.id });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/admin/poll/close', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+    const pollId = sanitizeText(req.body?.pollId, 128);
+    if (!pollId) return res.status(400).json({ error: 'BAD_REQUEST' });
+    const nowIso = new Date().toISOString();
+    try {
+      await adminDb.doc(`polls/${pollId}`).update({
+        active: false,
+        status: 'closed',
+        closesAt: nowIso,
+      });
+      await adminDb.collection('auditLogs').add({
+        adminUid: req.user!.uid,
+        action: 'CLOSE_POLL',
+        pollId,
+        createdAt: nowIso,
+      });
+      return res.json({ ok: true, pollId, status: 'closed' });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/admin/moderate-message', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+    const messageId = sanitizeText(req.body?.messageId, 128);
+    const decision = req.body?.decision === 'approved' ? 'approved' : 'rejected';
+    const reason = sanitizeText(req.body?.reason, 240) || 'Reviewed by Coins Rise moderator';
+    if (!messageId) return res.status(400).json({ error: 'BAD_REQUEST' });
+    const nowIso = new Date().toISOString();
+    try {
+      await adminDb.doc(`communityMessages/${messageId}`).update({
+        moderationStatus: decision,
+        moderationReason: reason,
+      });
+      await adminDb.collection('auditLogs').add({
+        adminUid: req.user!.uid,
+        action: 'MODERATE_MESSAGE',
+        messageId,
+        decision,
+        createdAt: nowIso,
+      });
+      return res.json({ ok: true, messageId, moderationStatus: decision });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+    try {
+      const [reportsSnap, auditSnap] = await Promise.all([
+        adminDb.collection('communityReports').orderBy('createdAt', 'desc').limit(30).get(),
+        adminDb.collection('auditLogs').orderBy('createdAt', 'desc').limit(30).get(),
+      ]);
+      return res.json({
+        reports: reportsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+        auditLogs: auditSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.get('/api/admin/support-tickets', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+    try {
+      const snap = await adminDb
+        .collection('supportTickets')
+        .orderBy('createdAt', 'desc')
+        .limit(50)
+        .get();
+      return res.json({
+        tickets: snap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/admin/support-tickets/:id/reply', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+    const ticketId = sanitizeText(req.params.id, 128);
+    const replyText = sanitizeText(req.body?.reply, 2000);
+    if (!ticketId || !/^[a-zA-Z0-9_-]{1,128}$/.test(ticketId)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid ticket ID.' });
+    }
+    if (replyText.length < 2) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Please provide a support response.' });
+    }
+    const nowIso = new Date().toISOString();
+    try {
+      const ticketRef = adminDb.doc(`supportTickets/${ticketId}`);
+      const snap = await ticketRef.get();
+      if (!snap.exists) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'Support ticket not found.' });
+      }
+      const data = snap.data()!;
+      await ticketRef.update({
+        adminReply: replyText,
+        repliedByAdminUid: req.user!.uid,
+        repliedAt: nowIso,
+        status: 'replied',
+      });
+      if (data.userId) {
+        await adminDb.collection(`users/${data.userId}/notifications`).add({
+          userId: data.userId,
+          title: 'Support Ticket Reply',
+          body: `Update on "${data.subject || 'your request'}": ${replyText.slice(0, 140)}`,
+          read: false,
+          createdAt: nowIso,
+        });
+      }
+      await adminDb.collection('auditLogs').add({
+        adminUid: req.user!.uid,
+        action: 'ADMIN_REPLY_SUPPORT_TICKET',
+        ticketId,
+        createdAt: nowIso,
+      });
+      return res.json({ ok: true, ticketId, status: 'replied', adminReply: replyText, repliedAt: nowIso });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  return app;
+}

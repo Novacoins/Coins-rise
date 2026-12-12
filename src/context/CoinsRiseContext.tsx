@@ -1,0 +1,748 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  ensureAnonymousSession,
+  handleFirestoreError,
+  OperationType,
+  testFirestoreConnection,
+} from '../lib/firebase';
+import {
+  addCrtExact,
+  computeServerAuthoritativeSettlement,
+  CURRENT_TOUR_VERSION,
+  DAILY_RESET_TIMEZONE,
+  DEFAULT_PUBLIC_SITE_URL,
+  GenderValue,
+  getAfricaLagosDateKey,
+  getDailyRewardForDay,
+  getYesterdayAfricaLagosDateKey,
+  MiningProgressionInfo,
+  MiningTier,
+  PageRoute,
+  PLUS_5_THRESHOLD_MS,
+  resolveApiUrl,
+  TIER_CONFIG,
+  VerificationBadgeTier,
+} from '../shared/constants';
+
+export interface UserProfileData {
+  uid: string;
+  displayName: string;
+  isAnonymous: boolean;
+  linkedEmail: string;
+  crtBalance: number;
+  tier: MiningTier;
+  miningRatePerSec: number;
+  miningStartedAt: string;
+  lastSettledAt: string;
+  accumulatedMiningEarnings?: number;
+  miningStatus?: 'active' | 'paused';
+  miningProgression?: MiningProgressionInfo;
+  plus5UnlockedAt: string;
+  plus5CelebrationShown: boolean;
+  plus10UpgradedAt: string;
+  miningActions: number;
+  tapCount: number;
+  dailyTapCount: number;
+  dailyTapDate: string;
+  lastTapAt: string;
+  dailyStreak: number;
+  lastDailyClaimDate: string;
+  distinctVisitDays: number;
+  lastVisitDate: string;
+  approvedCommunityMessages: number;
+  dailyImageUploadCount: number;
+  dailyImageUploadDate: string;
+  referralCode: string;
+  invitedBy: string;
+  referralAttributedAt: string;
+  invitedCount: number;
+  successfulReferrals: number;
+  totalReferralEarnings: number;
+  tourCompleted: boolean;
+  tourVersion: string;
+  soundEnabled: boolean;
+  reducedMotion: boolean;
+  notificationsEnabled?: boolean;
+  gender?: GenderValue;
+  countryCode?: string;
+  avatarId?: string;
+  completedAchievementsCount?: number;
+  verificationBadgeTier?: VerificationBadgeTier;
+  createdAt: string;
+}
+
+export interface PlatformConfigData {
+  crtToUsdPolicyEnabled: boolean;
+  crtToUsdLabel: string;
+  dailyResetTimezone: string;
+  redemptionEnabled: boolean;
+}
+
+export interface IntegrationStatus {
+  coingeckoConfigured: boolean;
+  openaiModerationConfigured: boolean;
+  paymentConfigured: boolean;
+  supportEmailConfigured?: boolean;
+  redemptionConfigured: boolean;
+  dailyResetTimezone: string;
+  publicAppUrl?: string;
+}
+
+export interface ToastNotice {
+  id: string;
+  type: 'success' | 'error' | 'info';
+  text: string;
+}
+
+interface CoinsRiseContextValue {
+  authReady: boolean;
+  firebaseUser: User | null;
+  user: UserProfileData | null;
+  liveCrtBalance: number;
+  platformConfig: PlatformConfigData;
+  integrations: IntegrationStatus;
+  isAdmin: boolean;
+  loading: boolean;
+  iamSetupRequired: boolean;
+  iamErrorMessage: string;
+  offline: boolean;
+  currentRoute: PageRoute;
+  navigate: (route: PageRoute, sectionId?: string) => void;
+  menuOpen: boolean;
+  setMenuOpen: (open: boolean) => void;
+  tourOpen: boolean;
+  setTourOpen: (open: boolean) => void;
+  plus5ModalOpen: boolean;
+  setPlus5ModalOpen: (open: boolean) => void;
+  toasts: ToastNotice[];
+  notify: (type: 'success' | 'error' | 'info', text: string) => void;
+  apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
+  refreshSession: () => Promise<void>;
+  syncUserFromServer: (nextUser: UserProfileData) => void;
+  updatePreferences: (patch: Partial<Pick<UserProfileData, 'displayName' | 'soundEnabled' | 'reducedMotion' | 'notificationsEnabled' | 'gender' | 'countryCode' | 'avatarId' | 'tourCompleted' | 'tourVersion' | 'plus5CelebrationShown'>>) => Promise<void>;
+  notifications: Array<{ id: string; title: string; body: string; read: boolean; createdAt: string }>;
+  unreadNotificationsCount: number;
+  markNotificationRead: (id: string) => Promise<void>;
+  daysRemainingToPlus5: number;
+  plus5RemainingLabel: string;
+  plus5ProgressPct: number;
+  lagosTodayKey: string;
+  nextDailyRewardCrt: number;
+  nextDailyScheduleDay: number;
+}
+
+const CoinsRiseContext = createContext<CoinsRiseContextValue | null>(null);
+
+const DEFAULT_CONFIG: PlatformConfigData = {
+  crtToUsdPolicyEnabled: false,
+  crtToUsdLabel: 'Estimated value unavailable',
+  dailyResetTimezone: DAILY_RESET_TIMEZONE,
+  redemptionEnabled: false,
+};
+
+const DEFAULT_INTEGRATIONS: IntegrationStatus = {
+  coingeckoConfigured: false,
+  openaiModerationConfigured: false,
+  paymentConfigured: false,
+  supportEmailConfigured: false,
+  redemptionConfigured: false,
+  dailyResetTimezone: DAILY_RESET_TIMEZONE,
+  publicAppUrl: DEFAULT_PUBLIC_SITE_URL,
+};
+
+const PENDING_REF_STORAGE_KEY = 'coinsrise_pending_ref';
+
+function captureUrlReferralParam(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const raw = new URLSearchParams(window.location.search).get('ref');
+    const clean = (raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+    if (clean.length >= 4) {
+      localStorage.setItem(PENDING_REF_STORAGE_KEY, clean);
+      return clean;
+    }
+    return (localStorage.getItem(PENDING_REF_STORAGE_KEY) || '').trim().toUpperCase();
+  } catch {
+    return '';
+  }
+}
+
+export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [user, setUser] = useState<UserProfileData | null>(null);
+  const [platformConfig, setPlatformConfig] = useState<PlatformConfigData>(DEFAULT_CONFIG);
+  const [integrations, setIntegrations] = useState<IntegrationStatus>(DEFAULT_INTEGRATIONS);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [iamSetupRequired, setIamSetupRequired] = useState(false);
+  const [iamErrorMessage, setIamErrorMessage] = useState('');
+  const [offline, setOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+  const [currentRoute, setCurrentRoute] = useState<PageRoute>('home');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [plus5ModalOpen, setPlus5ModalOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
+  const [notifications, setNotifications] = useState<
+    Array<{ id: string; title: string; body: string; read: boolean; createdAt: string }>
+  >([]);
+  const [tickNow, setTickNow] = useState(Date.now());
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const sessionInitializedRef = useRef(false);
+  const lastSettleAttemptRef = useRef(0);
+  const lastInitRetryRef = useRef(0);
+
+  const notify = useCallback((type: 'success' | 'error' | 'info', text: string) => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  }, []);
+
+  const navigate = useCallback((route: PageRoute, sectionId?: string) => {
+    setCurrentRoute(route);
+    setMenuOpen(false);
+    if (typeof window !== 'undefined') {
+      if (sectionId) {
+        window.setTimeout(() => {
+          const target = document.getElementById(sectionId);
+          if (target) {
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } else {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }, 80);
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, []);
+
+  // Online / offline listener
+  useEffect(() => {
+    const onOnline = () => setOffline(false);
+    const onOffline = () => setOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Live 1s display ticker (smooth visual accrual while backend remains authoritative)
+  useEffect(() => {
+    const timer = setInterval(() => setTickNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const apiFetch = useCallback(
+    async <T = any>(path: string, init: RequestInit = {}): Promise<T> => {
+      const currentUser = auth.currentUser || (await ensureAnonymousSession());
+      const token = await currentUser.getIdToken();
+      const headers = new Headers(init.headers || {});
+      headers.set('Authorization', `Bearer ${token}`);
+      if (init.body && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+
+      const targetUrl = resolveApiUrl(path);
+      const method = (init.method || 'GET').toUpperCase();
+      const canRetryColdStart =
+        method === 'GET' || path === '/api/session/init' || path === '/api/mining/settle';
+
+      const performRequest = async (): Promise<globalThis.Response> => {
+        try {
+          return await fetch(targetUrl, { ...init, headers });
+        } catch (networkErr: any) {
+          const msg =
+            networkErr instanceof Error && networkErr.message
+              ? networkErr.message
+              : 'Network connection error.';
+          const err = new Error(
+            `Unable to reach the Coins Rise server (${msg}). If the server is waking up, please wait a few seconds and retry.`
+          );
+          (err as any).code = 'NETWORK_UNREACHABLE';
+          (err as any).isTransient = true;
+          throw err;
+        }
+      };
+
+      let resp: globalThis.Response;
+      try {
+        resp = await performRequest();
+        if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && canRetryColdStart) {
+          const peek = await resp.clone().json().catch(() => null);
+          if (peek?.error !== 'IAM_SETUP_REQUIRED') {
+            await new Promise((r) => setTimeout(r, 2500));
+            resp = await performRequest();
+          }
+        }
+      } catch (err: any) {
+        if (err?.isTransient && canRetryColdStart) {
+          await new Promise((r) => setTimeout(r, 2500));
+          resp = await performRequest();
+        } else {
+          throw err;
+        }
+      }
+
+      const data = await resp.json().catch(() => ({}));
+      if (typeof data?.serverTime === 'string') {
+        const srvMs = Date.parse(data.serverTime);
+        if (Number.isFinite(srvMs)) {
+          setServerOffsetMs(srvMs - Date.now());
+        }
+      }
+      if (!resp.ok) {
+        if (data?.error === 'IAM_SETUP_REQUIRED') {
+          setIamSetupRequired(true);
+          setIamErrorMessage(data.message || 'Server credentials or IAM permissions needed for coins-rise.');
+        }
+        const err = new Error(data?.message || `Request failed (${resp.status})`);
+        (err as any).code = data?.error || `HTTP_${resp.status}`;
+        (err as any).payload = data;
+        throw err;
+      }
+      setIamSetupRequired(false);
+      setIamErrorMessage('');
+      return data as T;
+    },
+    []
+  );
+
+  const syncUserFromServer = useCallback((nextUser: UserProfileData) => {
+    if (!nextUser) return;
+    setUser(nextUser);
+    setTickNow(Date.now());
+    if (nextUser.tier === 'plus5' && !nextUser.plus5CelebrationShown) {
+      setPlus5ModalOpen(true);
+    }
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const pendingRef = captureUrlReferralParam();
+      const data = await apiFetch<{
+        user: UserProfileData;
+        isAdmin: boolean;
+        platformConfig?: PlatformConfigData;
+        integrations?: IntegrationStatus;
+      }>('/api/session/init', {
+        method: 'POST',
+        body: JSON.stringify(pendingRef ? { referralCode: pendingRef } : {}),
+      });
+
+      setIamSetupRequired(false);
+      setIamErrorMessage('');
+      setUser(data.user);
+      setIsAdmin(Boolean(data.isAdmin));
+      if (data.platformConfig) setPlatformConfig(data.platformConfig);
+      if (data.integrations) setIntegrations(data.integrations);
+
+      apiFetch<{ notifications: Array<{ id: string; title: string; body: string; read: boolean; createdAt: string }> }>('/api/user/notifications')
+        .then((nRes) => {
+          if (Array.isArray(nRes?.notifications)) {
+            setNotifications(nRes.notifications);
+          }
+        })
+        .catch(() => {});
+
+      if (data.user.tier === 'plus5' && !data.user.plus5CelebrationShown) {
+        setPlus5ModalOpen(true);
+      }
+
+      const localTourDone = localStorage.getItem('coinsrise_tour_done_v1') === 'true';
+      if (!data.user.tourCompleted && !localTourDone) {
+        setTourOpen(true);
+      }
+
+      if (pendingRef && !data.user.invitedBy && pendingRef !== data.user.referralCode) {
+        try {
+          await apiFetch('/api/referral/apply', {
+            method: 'POST',
+            body: JSON.stringify({ code: pendingRef }),
+          });
+          localStorage.removeItem(PENDING_REF_STORAGE_KEY);
+          const refreshed = await apiFetch<{ user: UserProfileData }>('/api/session/init', {
+            method: 'POST',
+          }).catch(() => null);
+          if (refreshed?.user) setUser(refreshed.user);
+          notify('success', `Referral code ${pendingRef} linked to your account.`);
+        } catch (refErr: any) {
+          const errCode = refErr?.code;
+          if (
+            errCode === 'ALREADY_ATTRIBUTED' ||
+            errCode === 'SELF_REFERRAL' ||
+            errCode === 'REFERRAL_LOOP' ||
+            errCode === 'CODE_NOT_FOUND'
+          ) {
+            localStorage.removeItem(PENDING_REF_STORAGE_KEY);
+          }
+        }
+      } else if (pendingRef && (data.user.invitedBy || pendingRef === data.user.referralCode)) {
+        const attributedMs = Date.parse(data.user.referralAttributedAt || '');
+        if (
+          data.user.invitedBy &&
+          Number.isFinite(attributedMs) &&
+          Math.abs(Date.now() - attributedMs) < 15_000
+        ) {
+          notify('success', `Referral code ${pendingRef} linked to your account.`);
+        }
+        localStorage.removeItem(PENDING_REF_STORAGE_KEY);
+      }
+    } catch (err: any) {
+      if (err?.code === 'IAM_SETUP_REQUIRED') {
+        setIamSetupRequired(true);
+        setIamErrorMessage(err.message);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [apiFetch, notify]);
+
+  // Capture any ?ref=CODE immediately on mount before auth completes
+  useEffect(() => {
+    captureUrlReferralParam();
+  }, []);
+
+  // Boot Firebase Auth & connection test
+  useEffect(() => {
+    testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        try {
+          await ensureAnonymousSession();
+        } catch (err) {
+          console.error('Anonymous sign-in error:', err);
+          setLoading(false);
+        }
+        return;
+      }
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
+      if (!sessionInitializedRef.current) {
+        sessionInitializedRef.current = true;
+        await refreshSession();
+      }
+    });
+    return () => unsub();
+  }, [refreshSession]);
+
+  // Listen to notifications & live user profile doc from Firestore for cross-device sync
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || iamSetupRequired) return;
+    const uid = firebaseUser.uid;
+    const path = `users/${uid}/notifications`;
+    const q = query(
+      collection(db, path),
+      where('userId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(15)
+    );
+    const unsubNotifs = onSnapshot(
+      q,
+      (snap) => {
+        setNotifications(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+      },
+      () => {
+        apiFetch('/api/user/notifications')
+          .then((nRes) => {
+            if (Array.isArray(nRes?.notifications)) {
+              setNotifications(nRes.notifications);
+            }
+          })
+          .catch(() => {});
+      }
+    );
+
+    const unsubUserDoc = onSnapshot(
+      doc(db, `users/${uid}`),
+      (snap) => {
+        if (!snap.exists()) return;
+        const remote = snap.data() as UserProfileData;
+        setUser((prev) => (prev ? { ...prev, ...remote } : remote));
+      },
+      (err) => {
+        console.warn('User profile listener notice:', err.message);
+      }
+    );
+
+    return () => {
+      unsubNotifs();
+      unsubUserDoc();
+    };
+  }, [authReady, firebaseUser?.uid, iamSetupRequired]);
+
+  // Retry session initialization on wake-up/tab focus/visibility when user is not yet loaded
+  useEffect(() => {
+    if (!authReady || user || offline || iamSetupRequired) return;
+    let cancelled = false;
+    let attempts = 0;
+
+    const retryInit = () => {
+      if (cancelled) return;
+      const now = Date.now();
+      if (now - lastInitRetryRef.current < 10_000) return;
+      lastInitRetryRef.current = now;
+      refreshSession();
+    };
+
+    const scheduleAutoRetry = () => {
+      if (cancelled || attempts >= 3) return;
+      attempts += 1;
+      window.setTimeout(() => {
+        if (!cancelled) {
+          retryInit();
+          scheduleAutoRetry();
+        }
+      }, 8_000);
+    };
+    scheduleAutoRetry();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') retryInit();
+    };
+    window.addEventListener('focus', retryInit);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', retryInit);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [authReady, user, offline, iamSetupRequired, refreshSession]);
+
+  // Background periodic settlement every 45s + immediate throttled settlement on tab return / focus
+  useEffect(() => {
+    if (!authReady || !user || iamSetupRequired) return;
+
+    const triggerServerSettle = () => {
+      if (offline) return;
+      const now = Date.now();
+      if (now - lastSettleAttemptRef.current < 15_000) return;
+      lastSettleAttemptRef.current = now;
+      apiFetch('/api/mining/settle', { method: 'POST' })
+        .then((res) => {
+          if (res?.user) {
+            setUser(res.user);
+            if (res.user.tier === 'plus5' && !res.user.plus5CelebrationShown) {
+              setPlus5ModalOpen(true);
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    const interval = setInterval(triggerServerSettle, 45_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        setTickNow(Date.now());
+        triggerServerSettle();
+      }
+    };
+    const onFocus = () => {
+      setTickNow(Date.now());
+      triggerServerSettle();
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [authReady, user?.uid, iamSetupRequired, offline, apiFetch]);
+
+  const updatePreferences = useCallback(
+    async (
+      patch: Partial<
+        Pick<
+          UserProfileData,
+          | 'displayName'
+          | 'soundEnabled'
+          | 'reducedMotion'
+          | 'notificationsEnabled'
+          | 'gender'
+          | 'countryCode'
+          | 'avatarId'
+          | 'tourCompleted'
+          | 'tourVersion'
+          | 'plus5CelebrationShown'
+        >
+      >
+    ) => {
+      if (patch.tourCompleted) {
+        localStorage.setItem('coinsrise_tour_done_v1', 'true');
+      }
+      setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+      if (!firebaseUser?.uid || iamSetupRequired) return;
+      const userPath = `users/${firebaseUser.uid}`;
+      try {
+        await updateDoc(doc(db, userPath), {
+          ...patch,
+          tourVersion: CURRENT_TOUR_VERSION,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err: any) {
+        try {
+          const res = await apiFetch<{ user?: UserProfileData }>('/api/user/preferences', {
+            method: 'POST',
+            body: JSON.stringify({ ...patch, tourVersion: CURRENT_TOUR_VERSION }),
+          });
+          if (res?.user) {
+            setUser(res.user);
+          }
+        } catch (apiErr: any) {
+          if (err?.code !== 'permission-denied') {
+            handleFirestoreError(err, OperationType.UPDATE, userPath);
+          } else {
+            notify('error', apiErr?.message || 'Could not update profile preference.');
+          }
+        }
+      }
+    },
+    [firebaseUser?.uid, iamSetupRequired, apiFetch, notify]
+  );
+
+  const markNotificationRead = useCallback(
+    async (id: string) => {
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+      if (!firebaseUser?.uid) return;
+      try {
+        await updateDoc(doc(db, `users/${firebaseUser.uid}/notifications/${id}`), { read: true });
+      } catch {
+        await apiFetch('/api/user/notifications/read', {
+          method: 'POST',
+          body: JSON.stringify({ id }),
+        }).catch(() => {});
+      }
+    },
+    [firebaseUser?.uid, apiFetch]
+  );
+
+  const effectiveNowMs = tickNow + serverOffsetMs;
+
+  const lagosTodayKey = useMemo(
+    () => getAfricaLagosDateKey(new Date(effectiveNowMs)),
+    [effectiveNowMs]
+  );
+
+  // Smooth live balance interpolation using piecewise tier rate & integer-scaled arithmetic
+  const liveCrtBalance = useMemo(() => {
+    if (!user) return 0;
+    const base = user.crtBalance || 0;
+    const miningStartedMs = Date.parse(user.miningStartedAt || user.createdAt || '') || effectiveNowMs;
+    const lastMs = Date.parse(user.lastSettledAt || user.createdAt || '') || effectiveNowMs;
+    const settlement = computeServerAuthoritativeSettlement({
+      currentTier: user.tier,
+      miningStartedMs,
+      lastSettledMs: lastMs,
+      plus5UnlockedAtMs: user.plus5UnlockedAt ? Date.parse(user.plus5UnlockedAt) : null,
+      nowMs: effectiveNowMs,
+    });
+    return addCrtExact(base, settlement.accruedCrt);
+  }, [user, effectiveNowMs]);
+
+  const { daysRemainingToPlus5, plus5RemainingLabel, plus5ProgressPct } = useMemo(() => {
+    if (!user) return { daysRemainingToPlus5: 37, plus5RemainingLabel: '37 Days Left', plus5ProgressPct: 0 };
+    if (user.tier === 'plus5' || user.tier === 'plus10') {
+      return { daysRemainingToPlus5: 0, plus5RemainingLabel: 'Unlocked', plus5ProgressPct: 100 };
+    }
+    const startedMs = Date.parse(user.miningStartedAt || '') || effectiveNowMs;
+    const elapsedMs = Math.max(0, effectiveNowMs - startedMs);
+    const pct = Math.min(100, (elapsedMs / PLUS_5_THRESHOLD_MS) * 100);
+    const remMs = Math.max(0, PLUS_5_THRESHOLD_MS - elapsedMs);
+    const remTotalHours = Math.floor(remMs / (60 * 60 * 1000));
+    const remDays = Math.floor(remTotalHours / 24);
+    const remHours = remTotalHours % 24;
+    const label =
+      remDays >= 1
+        ? `${remDays}d ${remHours}h Left`
+        : `${Math.max(1, Math.ceil(remMs / (60 * 60 * 1000)))}h Left`;
+    return { daysRemainingToPlus5: Math.ceil(remMs / (24 * 60 * 60 * 1000)), plus5RemainingLabel: label, plus5ProgressPct: pct };
+  }, [user, effectiveNowMs]);
+
+  const unreadNotificationsCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const { nextDailyScheduleDay, nextDailyRewardCrt } = useMemo(() => {
+    const yesterdayKey = getYesterdayAfricaLagosDateKey(new Date(effectiveNowMs));
+    const claimedToday = Boolean(user && user.lastDailyClaimDate === lagosTodayKey);
+    const streak = user?.dailyStreak || 0;
+    if (!user) {
+      return { nextDailyScheduleDay: 1, nextDailyRewardCrt: getDailyRewardForDay(1) };
+    }
+    const dayNum = claimedToday
+      ? ((Math.max(1, streak) - 1) % 7) + 1
+      : user.lastDailyClaimDate === yesterdayKey
+      ? (streak % 7) + 1
+      : 1;
+    return {
+      nextDailyScheduleDay: dayNum,
+      nextDailyRewardCrt: getDailyRewardForDay(dayNum),
+    };
+  }, [user, lagosTodayKey, effectiveNowMs]);
+
+  const value: CoinsRiseContextValue = {
+    authReady,
+    firebaseUser,
+    user,
+    liveCrtBalance,
+    platformConfig,
+    integrations,
+    isAdmin,
+    loading,
+    iamSetupRequired,
+    iamErrorMessage,
+    offline,
+    currentRoute,
+    navigate,
+    menuOpen,
+    setMenuOpen,
+    tourOpen,
+    setTourOpen,
+    plus5ModalOpen,
+    setPlus5ModalOpen,
+    toasts,
+    notify,
+    apiFetch,
+    refreshSession,
+    syncUserFromServer,
+    updatePreferences,
+    notifications,
+    unreadNotificationsCount,
+    markNotificationRead,
+    daysRemainingToPlus5,
+    plus5RemainingLabel,
+    plus5ProgressPct,
+    lagosTodayKey,
+    nextDailyRewardCrt,
+    nextDailyScheduleDay,
+  };
+
+  return <CoinsRiseContext.Provider value={value}>{children}</CoinsRiseContext.Provider>;
+};
+
+export function useCoinsRise() {
+  const ctx = useContext(CoinsRiseContext);
+  if (!ctx) throw new Error('useCoinsRise must be used inside CoinsRiseProvider');
+  return ctx;
+}

@@ -1,0 +1,441 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Cinzel', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body {
+    background-color: #070604;
+    color: #f5f0e6;
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Active-only tier symbol blink animations */
+@keyframes tierPulseRed {
+  0%, 100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 8px rgba(239, 68, 68, 0.95));
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.38;
+    filter: drop-shadow(0 0 2px rgba(239, 68, 68, 0.3));
+    transform: scale(0.93);
+  }
+}
+
+@keyframes tierPulseGreen {
+  0%, 100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 8px rgba(34, 197, 94, 0.95));
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.38;
+    filter: drop-shadow(0 0 2px rgba(34, 197, 94, 0.3));
+    transform: scale(0.93);
+  }
+}
+
+@keyframes tierPulseGold {
+  0%, 100% {
+    opacity: 1;
+    filter: drop-shadow(0 0 9px rgba(245, 183, 38, 0.98));
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    filter: drop-shadow(0 0 2px rgba(245, 183, 38, 0.35));
+    transform: scale(0.93);
+  }
+}
+
+/* Continuous animated background wave moving up, down, left, right */
+@keyframes chartMarketDrift {
+  0% {
+    transform: translate(0px, 0px) scaleX(1);
+  }
+  25% {
+    transform: translate(-12px, -4px) scaleX(1.02);
+  }
+  50% {
+    transform: translate(10px, 3px) scaleX(0.99);
+  }
+  75% {
+    transform: translate(-6px, 5px) scaleX(1.01);
+  }
+  100% {
+    transform: translate(0px, 0px) scaleX(1);
+  }
+}
+
+/* Realistic subtle breathing on human miner in ready stance */
+@keyframes humanMinerBreathe {
+  0%, 100% {
+    transform: translateY(0px) scaleY(1);
+  }
+  50% {
+    transform: translateY(1.5px) scaleY(0.992);
+  }
+}
+
+.human-miner-breathe {
+  animation: humanMinerBreathe 2.8s ease-in-out infinite;
+  transform-origin: bottom center;
+}
+
+/* Subtle realistic market candle micro-oscillation */
+@keyframes candleLiveDrift {
+  0%, 100% {
+    transform: translateY(0px) scaleY(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scaleY(1.03);
+  }
+}
+
+.animate-candle-live {
+  animation: candleLiveDrift var(--cdur, 3.6s) ease-in-out infinite;
+  animation-delay: var(--cdelay, 0s);
+  transform-origin: bottom center;
+}
+
+/* Rock chips & gold nugget reveal bounce */
+@keyframes nuggetReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.4);
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(-12px) scale(1.2);
+  }
+  75% {
+    opacity: 1;
+    transform: translateY(-7px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-20px) scale(0.82);
+  }
+}
+
+@keyframes rockChipFly {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--rx, -20px), var(--ry, 22px)) rotate(180deg) scale(0.5);
+  }
+}
+
+/* Dust cloud burst */
+@keyframes dustCloudBurst {
+  0% {
+    opacity: 0.85;
+    transform: translate(0, 0) scale(0.4);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx, 14px), var(--dy, -22px)) scale(1.7);
+  }
+}
+
+@keyframes sparkBurst {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx, 20px), var(--ty, -30px)) scale(0.2);
+  }
+}
+
+/* Glowing gold-vein shockwave flash when pickaxe strikes rock */
+@keyframes veinImpactGlow {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  28% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.1);
+  }
+}
+
+/* Glowing +5 CRT travelling smoothly into the CRT balance bar */
+@keyframes flyToCrtBalance {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.76);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -18px) scale(1.12);
+  }
+  72% {
+    opacity: 0.96;
+    transform: translate(calc(-50% + var(--fly-dx, -72px) * 0.78), calc(var(--fly-dy, -195px) * 0.78)) scale(0.88);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--fly-dx, -95px)), var(--fly-dy, -240px)) scale(0.5);
+  }
+}
+
+@keyframes goldChunkFall {
+  0% {
+    opacity: 0;
+    transform: translate(0px, -4px) rotate(0deg) scale(0.5);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(calc(var(--gx, 14px) * 0.45), -14px) rotate(55deg) scale(1.1);
+  }
+  72% {
+    opacity: 1;
+    transform: translate(var(--gx, 18px), var(--gy, 44px)) rotate(190deg) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--gx, 18px) * 1.15), calc(var(--gy, 44px) + 10px)) rotate(245deg) scale(0.75);
+  }
+}
+
+.animate-tier-red {
+  animation: tierPulseRed 1.3s ease-in-out infinite;
+}
+.animate-tier-green {
+  animation: tierPulseGreen 1.3s ease-in-out infinite;
+}
+.animate-tier-gold {
+  animation: tierPulseGold 1.3s ease-in-out infinite;
+}
+.animate-chart-drift {
+  animation: chartMarketDrift 7s ease-in-out infinite;
+}
+.animate-nugget-pop {
+  animation: nuggetReveal 0.85s ease-out forwards;
+}
+.animate-rock-chip {
+  animation: rockChipFly 0.72s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.animate-gold-chunk {
+  animation: goldChunkFall 0.92s cubic-bezier(0.22, 0.85, 0.35, 1) forwards;
+}
+.animate-dust-cloud {
+  animation: dustCloudBurst 0.68s ease-out forwards;
+}
+.animate-spark {
+  animation: sparkBurst 0.65s ease-out forwards;
+}
+.animate-vein-glow {
+  animation: veinImpactGlow 0.56s ease-out forwards;
+}
+.animate-fly-balance {
+  animation: flyToCrtBalance 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes miningActivePulse {
+  0%, 100% {
+    opacity: 1;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.85);
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.48;
+    box-shadow: 0 0 2px rgba(34, 197, 94, 0.35);
+    transform: scale(0.86);
+  }
+}
+
+.animate-mining-pulse {
+  animation: miningActivePulse 1.6s ease-in-out infinite;
+}
+
+@keyframes balancePulseGlow {
+  0% {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    border-color: rgba(245, 183, 38, 0.55);
+  }
+  40% {
+    box-shadow: 0 0 28px rgba(245, 183, 38, 0.55), inset 0 0 18px rgba(245, 183, 38, 0.18);
+    border-color: rgba(253, 230, 138, 0.95);
+  }
+  100% {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    border-color: rgba(245, 183, 38, 0.55);
+  }
+}
+
+.animate-balance-glow {
+  animation: balancePulseGlow 0.85s ease-out;
+}
+
+@keyframes chestLidOpen {
+  0% {
+    transform: rotateX(0deg) translateY(0px);
+  }
+  45% {
+    transform: rotateX(-52deg) translateY(-6px);
+  }
+  75% {
+    transform: rotateX(-38deg) translateY(-4px);
+  }
+  100% {
+    transform: rotateX(-44deg) translateY(-5px);
+  }
+}
+
+@keyframes celebrateCoinRise {
+  0% {
+    opacity: 0;
+    transform: translate(0px, 14px) scale(0.45) rotate(0deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(calc(var(--cx, 0px) * 0.4), -18px) scale(1.1) rotate(90deg);
+  }
+  80% {
+    opacity: 0.95;
+    transform: translate(var(--cx, 0px), var(--cy, -74px)) scale(0.95) rotate(240deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--cx, 0px) * 1.1), calc(var(--cy, -74px) - 18px)) scale(0.65) rotate(320deg);
+  }
+}
+
+@keyframes celebrateCardPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-chest-lid {
+  animation: chestLidOpen 0.75s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform-origin: bottom center;
+}
+
+.animate-celebrate-coin {
+  animation: celebrateCoinRise 1.7s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-celebrate-pop {
+  animation: celebrateCardPop 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-tier-red,
+  .animate-tier-green,
+  .animate-tier-gold,
+  .animate-chart-drift,
+  .animate-candle-live,
+  .human-miner-breathe,
+  .animate-nugget-pop,
+  .animate-rock-chip,
+  .animate-gold-chunk,
+  .animate-dust-cloud,
+  .animate-spark,
+  .animate-vein-glow,
+  .animate-fly-balance,
+  .animate-mining-pulse,
+  .animate-balance-glow,
+  .animate-chest-lid,
+  .animate-celebrate-coin,
+  .animate-celebrate-pop {
+    animation: none !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0c0a07;
+}
+::-webkit-scrollbar-thumb {
+  background: #3a2d14;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8a641c;
+}
+
+/* 3D Treasure-Themed Metallic Bottom Navigation Tiles */
+.cr-nav-tile-clip {
+  clip-path: polygon(
+    7px 0%,
+    calc(100% - 7px) 0%,
+    100% 7px,
+    100% calc(100% - 7px),
+    calc(100% - 7px) 100%,
+    7px 100%,
+    0% calc(100% - 7px),
+    0% 7px
+  );
+}
+
+.cr-nav-inner-clip {
+  clip-path: polygon(
+    5.5px 0%,
+    calc(100% - 5.5px) 0%,
+    100% 5.5px,
+    100% calc(100% - 5.5px),
+    calc(100% - 5.5px) 100%,
+    5.5px 100%,
+    0% calc(100% - 5.5px),
+    0% 5.5px
+  );
+}
+
+.cr-nav-icon-mask {
+  -webkit-mask-image: radial-gradient(
+    ellipse 68% 68% at 50% 52%,
+    #000 54%,
+    rgba(0, 0, 0, 0.78) 74%,
+    transparent 98%
+  );
+  mask-image: radial-gradient(
+    ellipse 68% 68% at 50% 52%,
+    #000 54%,
+    rgba(0, 0, 0, 0.78) 74%,
+    transparent 98%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cr-nav-tile-btn {
+    transition: none !important;
+    transform: none !important;
+  }
+}

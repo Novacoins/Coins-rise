@@ -1,0 +1,78 @@
+name: Deploy Coins Rise Frontend to Firebase Hosting
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_and_deploy:
+    name: Build & Deploy to Firebase Hosting (coins-rise)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate required deployment configuration
+        id: validate_env
+        env:
+          CFG_FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          CFG_VAR_API_URL: ${{ vars.VITE_API_BASE_URL }}
+          CFG_SECRET_API_URL: ${{ secrets.VITE_API_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${CFG_FIREBASE_SA}" ]; then
+            echo "::error::Missing GitHub Secret FIREBASE_SERVICE_ACCOUNT_JSON. Add your Firebase Service Account JSON under Settings -> Secrets and variables -> Actions -> Secrets."
+            exit 1
+          fi
+
+          RAW_API_URL="${CFG_VAR_API_URL:-${CFG_SECRET_API_URL:-}}"
+          CLEAN_API_URL="${RAW_API_URL%/}"
+
+          if [ -z "${CLEAN_API_URL}" ]; then
+            echo "::error::Missing VITE_API_BASE_URL. Deploy your Render Web Service first, then add VITE_API_BASE_URL (for example https://coins-rise-api.onrender.com) under GitHub Settings -> Secrets and variables -> Actions -> Variables (or Secrets)."
+            exit 1
+          fi
+
+          if [[ ! "${CLEAN_API_URL}" =~ ^https:// ]]; then
+            echo "::error::VITE_API_BASE_URL must start with https:// (received: ${CLEAN_API_URL})."
+            exit 1
+          fi
+
+          echo "RESOLVED_API_BASE_URL=${CLEAN_API_URL}" >> "${GITHUB_ENV}"
+          echo "Configured backend API URL: ${CLEAN_API_URL}"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Typecheck TypeScript
+        run: npm run lint
+
+      - name: Build production frontend bundle
+        env:
+          VITE_API_BASE_URL: ${{ env.RESOLVED_API_BASE_URL }}
+          VITE_PUBLIC_SITE_URL: https://coins-rise.web.app
+        run: |
+          npm run build
+          test -f dist/index.html
+
+      - name: Deploy to Firebase Hosting (coins-rise)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          projectId: coins-rise
+          channelId: live
+          entryPoint: .

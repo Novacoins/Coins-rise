@@ -1,0 +1,318 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile, mining tier state, authoritative CRT balance, and preferences",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "isAnonymous": { "type": "boolean" },
+        "linkedEmail": { "type": "string", "maxLength": 160 },
+        "crtBalance": { "type": "number" },
+        "tier": { "type": "string", "enum": ["plus2", "plus5", "plus10"] },
+        "miningRatePerSec": { "type": "number" },
+        "miningStartedAt": { "type": "string", "format": "date-time" },
+        "lastSettledAt": { "type": "string", "format": "date-time" },
+        "plus5UnlockedAt": { "type": "string", "format": "date-time" },
+        "plus5CelebrationShown": { "type": "boolean" },
+        "plus10UpgradedAt": { "type": "string", "format": "date-time" },
+        "tapCount": { "type": "number" },
+        "lastTapAt": { "type": "string", "format": "date-time" },
+        "dailyStreak": { "type": "number" },
+        "lastDailyClaimDate": { "type": "string", "maxLength": 20 },
+        "distinctVisitDays": { "type": "number" },
+        "lastVisitDate": { "type": "string", "maxLength": 20 },
+        "approvedCommunityMessages": { "type": "number" },
+        "dailyImageUploadCount": { "type": "number" },
+        "dailyImageUploadDate": { "type": "string", "maxLength": 20 },
+        "referralCode": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "invitedCount": { "type": "number" },
+        "successfulReferrals": { "type": "number" },
+        "totalReferralEarnings": { "type": "number" },
+        "tourCompleted": { "type": "boolean" },
+        "tourVersion": { "type": "string", "maxLength": 16 },
+        "soundEnabled": { "type": "boolean" },
+        "reducedMotion": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "gender": { "type": "string", "enum": ["", "male", "female", "prefer_not_to_say"] },
+        "countryCode": { "type": "string", "maxLength": 4 },
+        "avatarId": { "type": "string", "maxLength": 48 },
+        "completedAchievementsCount": { "type": "number" },
+        "verificationBadgeTier": { "type": "string", "enum": ["", "black", "yellow", "green", "blue"] },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "crtBalance", "tier", "miningRatePerSec", "tourCompleted", "soundEnabled", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable auditable CRT transaction ledger entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": {
+          "type": "string",
+          "enum": ["auto_mining", "tap_reward", "daily_reward", "achievement_reward", "referral_commission", "task_reward", "community_incentive", "upgrade_payment", "tier_change", "redemption_request", "redemption_debit", "correction", "reversal"]
+        },
+        "amount": { "type": "number" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending", "approved", "reversed"] },
+        "description": { "type": "string", "maxLength": 240 }
+      },
+      "required": ["userId", "eventType", "amount", "timestamp", "sourceId", "status"]
+    },
+    "AchievementRecord": {
+      "title": "AchievementRecord",
+      "description": "Server-validated achievement progress and single-claim reward state",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "achievementId": { "type": "string", "maxLength": 64 },
+        "unlocked": { "type": "boolean" },
+        "progress": { "type": "number" },
+        "target": { "type": "number" },
+        "rewardCrt": { "type": "number" },
+        "rewardClaimed": { "type": "boolean" },
+        "claimedAt": { "type": "string", "format": "date-time" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "achievementId", "unlocked", "progress", "target"]
+    },
+    "TaskRecord": {
+      "title": "TaskRecord",
+      "description": "Server-validated task completion and reward status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "taskId": { "type": "string", "maxLength": 64 },
+        "progress": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "rewardStatus": { "type": "string", "enum": ["locked", "eligible", "claimed", "pending_budget"] },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "taskId", "progress", "completed", "rewardStatus"]
+    },
+    "DailyClaim": {
+      "title": "DailyClaim",
+      "description": "Atomic server-time daily reward claim record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "streakDay": { "type": "number" },
+        "rewardAmount": { "type": "number" },
+        "timezone": { "type": "string", "maxLength": 40 },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateKey", "streakDay", "rewardAmount", "timezone", "claimedAt"]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "Immutable referral attribution and 5% eligible commission tracker",
+      "type": "object",
+      "properties": {
+        "inviterUid": { "type": "string", "maxLength": 128 },
+        "referredUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "qualified", "reversed"] },
+        "eligibleEarnings": { "type": "number" },
+        "commissionEarned": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviterUid", "referredUid", "status", "eligibleEarnings", "commissionEarned", "createdAt"]
+    },
+    "PaymentIntent": {
+      "title": "PaymentIntent",
+      "description": "Verified $5 Plus 10 upgrade payment intent record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "amountUsd": { "type": "number" },
+        "status": { "type": "string", "enum": ["setup_required", "pending", "verified", "failed"] },
+        "providerReference": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "amountUsd", "status", "createdAt"]
+    },
+    "RedemptionRequest": {
+      "title": "RedemptionRequest",
+      "description": "Redemption request record (requires configured payout provider)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "amountCrt": { "type": "number" },
+        "method": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["setup_required", "pending", "completed", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "amountCrt", "method", "status", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "User notification entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 400 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "read", "createdAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Blocked user entry in community",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "blockedUid", "createdAt"]
+    },
+    "CommunityMessage": {
+      "title": "CommunityMessage",
+      "description": "Moderated community chat message or thread reply",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 48 },
+        "authorTier": { "type": "string", "enum": ["plus2", "plus5", "plus10"] },
+        "authorPhotoUrl": { "type": "string", "maxLength": 512 },
+        "authorAvatarId": { "type": "string", "maxLength": 48 },
+        "authorCountryCode": { "type": "string", "maxLength": 4 },
+        "authorCountryFlag": { "type": "string", "maxLength": 16 },
+        "authorVerificationBadge": { "type": "string", "enum": ["", "black", "yellow", "green", "blue"] },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 1024 },
+        "imageDataUrl": { "type": "string", "maxLength": 210000 },
+        "moderationStatus": { "type": "string", "enum": ["approved", "pending_review", "rejected"] },
+        "reportCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "authorTier", "text", "moderationStatus", "createdAt"]
+    },
+    "CommunityPoll": {
+      "title": "CommunityPoll",
+      "description": "Community governance or feature voting proposal",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "question": { "type": "string", "maxLength": 200 },
+        "opensAt": { "type": "string", "format": "date-time" },
+        "closesAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "allowVoteChange": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["question", "allowVoteChange", "active", "createdAt"]
+    },
+    "PollVote": {
+      "title": "PollVote",
+      "description": "One-per-account poll vote record",
+      "type": "object",
+      "properties": {
+        "voterUid": { "type": "string", "maxLength": 128 },
+        "optionId": { "type": "string", "maxLength": 64 },
+        "votedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["voterUid", "optionId", "votedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "User support ticket",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "category", "message", "status", "createdAt"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Admin-controlled platform policy and integration status flags",
+      "type": "object",
+      "properties": {
+        "crtToUsdPolicyEnabled": { "type": "boolean" },
+        "crtToUsdLabel": { "type": "string", "maxLength": 120 },
+        "dailyResetTimezone": { "type": "string", "maxLength": 40 },
+        "redemptionEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["crtToUsdPolicyEnabled", "dailyResetTimezone", "redemptionEnabled"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User mining profile and preferences; authoritative financial fields locked to backend"
+    },
+    "/users/{userId}/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Auditable CRT ledger entries"
+    },
+    "/users/{userId}/achievements/{achievementId}": {
+      "schema": { "$ref": "#/entities/AchievementRecord" },
+      "description": "Server-validated user achievement records"
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskRecord" },
+      "description": "Server-validated user task records"
+    },
+    "/users/{userId}/dailyClaims/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyClaim" },
+      "description": "Atomic daily reward claim records"
+    },
+    "/users/{userId}/referrals/{referredUid}": {
+      "schema": { "$ref": "#/entities/ReferralRecord" },
+      "description": "Immutable referral attribution and 5% commissions"
+    },
+    "/users/{userId}/paymentIntents/{intentId}": {
+      "schema": { "$ref": "#/entities/PaymentIntent" },
+      "description": "Payment verification intents for $5 Plus 10 upgrade"
+    },
+    "/users/{userId}/redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/RedemptionRequest" },
+      "description": "Redemption request history"
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "User notification messages"
+    },
+    "/users/{userId}/blockedUsers/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Users blocked by this user in Community"
+    },
+    "/communityMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/CommunityMessage" },
+      "description": "Moderated community messages"
+    },
+    "/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/CommunityPoll" },
+      "description": "Community polls"
+    },
+    "/polls/{pollId}/votes/{voterUid}": {
+      "schema": { "$ref": "#/entities/PollVote" },
+      "description": "Server-enforced single-vote per account records"
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "User support tickets"
+    },
+    "/config/platform": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Platform policy configuration"
+    }
+  }
+}

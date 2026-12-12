@@ -1,0 +1,221 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidUserPreferencesUpdate() {
+      return incoming().uid == existing().uid
+        && incoming().displayName is string
+        && incoming().displayName.size() >= 1
+        && incoming().displayName.size() <= 48
+        && incoming().tourCompleted is bool
+        && incoming().tourVersion is string
+        && incoming().tourVersion.size() <= 16
+        && incoming().soundEnabled is bool
+        && incoming().reducedMotion is bool
+        && (!('notificationsEnabled' in incoming()) || incoming().notificationsEnabled is bool)
+        && (!('gender' in incoming()) || (incoming().gender is string && incoming().gender in ['', 'male', 'female', 'prefer_not_to_say']))
+        && (!('countryCode' in incoming()) || (incoming().countryCode is string && incoming().countryCode.size() <= 4))
+        && (!('avatarId' in incoming()) || (incoming().avatarId is string && incoming().avatarId.size() <= 48))
+        && incoming().plus5CelebrationShown is bool
+        && incoming().updatedAt == request.time;
+    }
+
+    function isValidBlockedUser(userId, blockedUid) {
+      return incoming().keys().hasAll(['userId', 'blockedUid', 'createdAt'])
+        && incoming().keys().hasOnly(['userId', 'blockedUid', 'createdAt'])
+        && incoming().userId == userId
+        && incoming().blockedUid == blockedUid
+        && incoming().createdAt == request.time;
+    }
+
+    function isValidNotificationReadUpdate() {
+      return incoming().userId == existing().userId
+        && incoming().title == existing().title
+        && incoming().body == existing().body
+        && incoming().read is bool;
+    }
+
+    // Connection health check doc
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Public read-only platform configuration & policy flags
+    match /config/platform {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Admin registry (server/console managed only)
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, write: if false;
+    }
+
+    // User profile & mining state (financial & tier fields locked to trusted backend)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, delete: if false;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPreferencesUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'soundEnabled',
+          'reducedMotion',
+          'notificationsEnabled',
+          'tourCompleted',
+          'tourVersion',
+          'plus5CelebrationShown',
+          'gender',
+          'countryCode',
+          'avatarId',
+          'updatedAt'
+        ]);
+
+      // Auditable CRT ledger (read-only to owner; written exclusively by backend)
+      match /ledger/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
+
+      // Achievements (read-only to owner; validated & granted by backend)
+      match /achievements/{achievementId} {
+        allow get: if isValidId(userId) && isValidId(achievementId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
+
+      // Tasks (read-only to owner; validated & granted by backend)
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
+
+      // Daily reward claims (read-only to owner; atomic backend claims only)
+      match /dailyClaims/{dateKey} {
+        allow get: if isValidId(userId) && isValidId(dateKey) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
+
+      // Referral attribution & 5% commission records (read-only to owner; backend-managed)
+      match /referrals/{referredUid} {
+        allow get: if isValidId(userId) && isValidId(referredUid) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.inviterUid == userId;
+        allow write: if false;
+      }
+
+      // Payment intents ($5 Plus 10 upgrade)
+      match /paymentIntents/{intentId} {
+        allow get: if isValidId(userId) && isValidId(intentId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
+
+      // Redemptions
+      match /redemptions/{redemptionId} {
+        allow get: if isValidId(userId) && isValidId(redemptionId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
+
+      // Notifications (owner can read and mark as read)
+      match /notifications/{notifId} {
+        allow get: if isValidId(userId) && isValidId(notifId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow create, delete: if false;
+        allow update: if isValidId(userId)
+          && isValidId(notifId)
+          && isOwner(userId)
+          && isValidNotificationReadUpdate()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      }
+
+      // Blocked users list in Community
+      match /blockedUsers/{blockedUid} {
+        allow get: if isValidId(userId) && isValidId(blockedUid) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == userId;
+        allow create: if isValidId(userId) && isValidId(blockedUid) && isOwner(userId) && isValidBlockedUser(userId, blockedUid);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(blockedUid) && isOwner(userId);
+      }
+    }
+
+    // Community messages (written via backend moderation; only approved messages visible to general users)
+    match /communityMessages/{messageId} {
+      allow get: if isValidId(messageId)
+        && isSignedIn()
+        && (existing().moderationStatus == 'approved' || existing().authorUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn()
+        && (resource.data.moderationStatus == 'approved' || resource.data.authorUid == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Community reports (admin & backend only)
+    match /communityReports/{reportId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+
+    // Community polls & one-per-account votes
+    match /polls/{pollId} {
+      allow get: if isValidId(pollId) && isSignedIn();
+      allow list: if isSignedIn() && (resource.data.active == true || isAdmin());
+      allow write: if false;
+
+      match /votes/{voterUid} {
+        allow get: if isValidId(pollId) && isValidId(voterUid) && isSignedIn() && (request.auth.uid == voterUid || isAdmin());
+        allow list: if isValidId(pollId) && isAdmin();
+        allow write: if false;
+      }
+    }
+
+    // Support tickets (owner reads own; backend creates)
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Audit logs (admin read only)
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow write: if false;
+    }
+  }
+}

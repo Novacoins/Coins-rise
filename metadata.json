@@ -1,0 +1,6 @@
+{
+  "name": "Coins Rise",
+  "description": "Coins Rise mining-points and crypto-rewards platform featuring Coins Rise Token (CRT), automatic 24/7 mining, tap rewards, daily rewards, achievements, referrals, community, and live Crypto Market analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

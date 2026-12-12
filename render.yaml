@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: coins-rise-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PUBLIC_APP_URL
+        value: https://coins-rise.web.app
+      - key: ALLOWED_ORIGINS
+        value: https://coins-rise.web.app,https://coins-rise.firebaseapp.com
+      - key: FIREBASE_PROJECT_ID
+        value: coins-rise
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: WEB3FORMS_ACCESS_KEY
+        sync: false
+      - key: SUPPORT_ADMIN_EMAIL
+        sync: false
+      - key: COINGECKO_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ADMIN_BOOTSTRAP_EMAIL
+        sync: false
