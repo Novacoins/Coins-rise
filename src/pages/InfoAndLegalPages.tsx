@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useCoinsRise } from '../context/CoinsRiseContext';
 import { DAILY_REWARD_CRT, REFERRAL_COMMISSION_RATE, TAP_REWARD_CRT, TIER_CONFIG } from '../shared/constants';
+import { SupportContactForm } from '../components/SupportContactForm';
 
 export const GuidesPage: React.FC = () => {
   const { setTourOpen, navigate } = useCoinsRise();
@@ -157,31 +158,31 @@ export const ContactPage: React.FC = () => {
   const { navigate } = useCoinsRise();
   return (
     <div className="max-w-3xl mx-auto space-y-4">
-      <div className="rounded-2xl bg-[#110e08] border border-[#f5b726]/45 p-5 space-y-4">
-        <h1 className="font-display text-2xl font-bold text-[#f5b726] flex items-center gap-2">
-          <Mail className="w-6 h-6" />
-          Contact Coins Rise
-        </h1>
-        <p className="text-xs sm:text-sm text-stone-300 leading-relaxed">
-          Need help with your account, mining rate, daily rewards, referrals, or community moderation? Use the built-in Help &amp; Support ticket desk so your request is tied safely to your authenticated account ID.
-        </p>
-        <div className="rounded-xl bg-black/45 border border-stone-800 p-4 text-xs space-y-2">
-          <div className="font-bold text-white">Official Contact Channels</div>
-          <div className="text-stone-300">
-            • In-App Support Desk: Authenticated ticket tracking via Support
-          </div>
-          <div className="text-amber-300">
-            • Public Support Email &amp; Business Address: Pending owner-verified details before public launch (no placeholder email or fabricated address displayed).
-          </div>
+      <div className="rounded-2xl bg-[#110e08] border border-[#f5b726]/45 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-[#f5b726] flex items-center gap-2">
+            <Mail className="w-6 h-6" />
+            Contact Coins Rise
+          </h1>
+          <p className="text-xs text-stone-300 mt-1 leading-relaxed">
+            Have a question, account problem, or technical issue? Send a message directly to the Coins Rise support
+            team and receive replies at your email address.
+          </p>
         </div>
         <button
           type="button"
           onClick={() => navigate('support')}
-          className="px-4 py-2.5 rounded-xl bg-[#f5b726] text-black font-bold text-xs cursor-pointer"
+          className="w-full sm:w-auto shrink-0 min-h-[40px] px-4 py-2 rounded-xl border border-[#f5b726]/40 text-[#fde68a] hover:bg-[#f5b726]/10 font-semibold text-xs cursor-pointer transition-colors"
         >
-          Open Help &amp; Support Ticket Form
+          View Ticket History &amp; Help
         </button>
       </div>
+
+      <SupportContactForm
+        title="Contact Support Team"
+        subtitle="Fill in your name, email address, subject, and message below. Our team reviews every message and replies directly to your email address (email support, not live chat)."
+        defaultCategory="General Questions"
+      />
     </div>
   );
 };

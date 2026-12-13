@@ -172,6 +172,37 @@ function calculateMiningSettlement(userData: FirebaseFirestore.DocumentData, now
   });
 }
 
+function resolveWeb3FormsAccessKey(): string {
+  const candidates = [
+    'WEB3FORMS_ACCESS_KEY',
+    'WEB3FORMS_KEY',
+    'WEB3FORMS_API_KEY',
+    'WEB3FORM_ACCESS_KEY',
+    'WEB3FORM_KEY',
+    'WEB3FORM_API_KEY',
+    'WEB3_FORMS_ACCESS_KEY',
+    'WEB3_FORMS_KEY',
+    'VITE_WEB3FORMS_ACCESS_KEY',
+    'VITE_WEB3FORMS_KEY',
+    'SUPPORT_WEB3FORMS_ACCESS_KEY',
+    'SUPPORT_WEB3FORMS_KEY',
+    'CONTACT_WEB3FORMS_KEY',
+    'WEB3FORMS',
+    'ACCESS_KEY',
+  ];
+  for (const name of candidates) {
+    const val = process.env[name]?.trim();
+    if (val) return val;
+  }
+  for (const [key, raw] of Object.entries(process.env)) {
+    if (!raw || !raw.trim()) continue;
+    if (/WEB3.*FORM|WEB3FORM|W3F.*KEY/i.test(key)) {
+      return raw.trim();
+    }
+  }
+  return '';
+}
+
 function buildIntegrationStatus() {
   const configuredPublicUrl =
     process.env.PUBLIC_APP_URL?.trim() || process.env.VITE_PUBLIC_SITE_URL?.trim() || '';
@@ -184,7 +215,7 @@ function buildIntegrationStatus() {
       process.env.PAYMENT_PROVIDER_KEY?.trim() && process.env.PAYMENT_WEBHOOK_SECRET?.trim()
     ),
     supportEmailConfigured: Boolean(
-      process.env.WEB3FORMS_ACCESS_KEY?.trim() ||
+      resolveWeb3FormsAccessKey() ||
         (process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()) ||
         process.env.RESEND_API_KEY?.trim()
     ),
@@ -2648,8 +2679,12 @@ export function createApiApp(): Express {
   const PRIVATE_SUPPORT_ADMIN_EMAIL =
     process.env.SUPPORT_ADMIN_EMAIL?.trim() || 'oniyetaofiqishola11@gmail.com';
 
+  const SUPPORT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
   async function sendSupportTicketEmail(payload: {
     ticketId: string;
+    fullName: string;
+    replyEmail: string;
     subject: string;
     category: string;
     message: string;
@@ -2663,7 +2698,7 @@ export function createApiApp(): Express {
       return { delivered: false, status: 'not_configured', reason: 'Support recipient not configured.' };
     }
 
-    const emailSubject = `New Coins Rise Support Request – ${payload.category}`;
+    const emailSubject = `New Coins Rise Support Request – ${payload.subject} (${payload.category})`;
     const accountTypeLabel = payload.isAnonymous ? 'Anonymous Session' : 'Linked Account';
     const submittedFormatted = (() => {
       try {
@@ -2684,16 +2719,19 @@ export function createApiApp(): Express {
       }
     })();
 
+    const senderName = payload.fullName || payload.displayName || 'Coins Rise User';
     const textBody = [
       'Coins Rise Help & Support Request',
       `Ticket Reference ID: ${payload.ticketId}`,
-      `Support Subject: ${payload.subject}`,
+      `Full Name: ${senderName}`,
+      `Reply Email Address: ${payload.replyEmail || 'Not provided'}`,
+      `Subject: ${payload.subject}`,
       `Category: ${payload.category}`,
-      `User Display Name: ${payload.displayName || 'Not provided'}`,
+      `Account Display Name: ${payload.displayName || 'Not provided'}`,
       `Account / Session ID (${accountTypeLabel}): ${payload.uid}`,
       `Submission Date & Time: ${submittedFormatted} (${payload.createdAt})`,
       '',
-      'Full Message / Description:',
+      'Message:',
       payload.message,
     ].join('\n');
 
@@ -2704,40 +2742,53 @@ export function createApiApp(): Express {
       <div style="font-family:sans-serif;background:#0b0906;color:#f5f0e6;padding:24px;border:1px solid #f5b726;border-radius:12px;">
         <h2 style="color:#f5b726;margin-top:0;">New Coins Rise Support Request</h2>
         <p><strong>Ticket Reference ID:</strong> ${escapeHtml(payload.ticketId)}</p>
+        <p><strong>Full Name:</strong> ${escapeHtml(senderName)}</p>
+        <p><strong>Reply Email Address:</strong> ${escapeHtml(payload.replyEmail || 'Not provided')}</p>
         <p><strong>Subject:</strong> ${escapeHtml(payload.subject)}</p>
         <p><strong>Category:</strong> ${escapeHtml(payload.category)}</p>
-        <p><strong>User Display Name:</strong> ${escapeHtml(payload.displayName || 'Not provided')}</p>
+        <p><strong>Account Display Name:</strong> ${escapeHtml(payload.displayName || 'Not provided')}</p>
         <p><strong>Account / Session ID (${escapeHtml(accountTypeLabel)}):</strong> ${escapeHtml(payload.uid)}</p>
         <p><strong>Submission Date &amp; Time:</strong> ${escapeHtml(submittedFormatted)} (${escapeHtml(payload.createdAt)})</p>
         <hr style="border-color:#3a2d14;margin:16px 0;" />
-        <p style="font-weight:bold;color:#fde68a;margin-bottom:6px;">Message / Description:</p>
+        <p style="font-weight:bold;color:#fde68a;margin-bottom:6px;">Message:</p>
         <p style="white-space:pre-wrap;line-height:1.6;">${escapeHtml(payload.message)}</p>
       </div>
     `;
 
-    const web3FormsKey = process.env.WEB3FORMS_ACCESS_KEY?.trim() || '';
+    const web3FormsKey = resolveWeb3FormsAccessKey();
     if (web3FormsKey) {
       try {
+        const publicSiteOrigin =
+          resolvePublicReferralBaseUrl(
+            process.env.APP_URL?.trim() || '',
+            process.env.PUBLIC_APP_URL?.trim() || process.env.VITE_PUBLIC_SITE_URL?.trim() || ''
+          ).baseUrl || 'https://coins-rise.web.app';
+        const formData = new FormData();
+        formData.append('access_key', web3FormsKey);
+        formData.append('subject', emailSubject);
+        formData.append('from_name', 'Coins Rise Support');
+        formData.append('name', senderName);
+        if (payload.replyEmail) {
+          formData.append('email', payload.replyEmail);
+          formData.append('replyto', payload.replyEmail);
+        }
+        formData.append('category', payload.category);
+        formData.append('ticket_subject', payload.subject);
+        formData.append('ticket_id', payload.ticketId);
+        formData.append('user_id', payload.uid);
+        formData.append('submitted_at', submittedFormatted);
+        formData.append('message', textBody);
+
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10_000);
+        const timer = setTimeout(() => controller.abort(), 12_000);
         const resp = await fetch('https://api.web3forms.com/submit', {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
             Accept: 'application/json',
+            Origin: publicSiteOrigin,
+            Referer: `${publicSiteOrigin}/`,
           },
-          body: JSON.stringify({
-            access_key: web3FormsKey,
-            subject: emailSubject,
-            from_name: 'Coins Rise Help & Support',
-            name: payload.displayName || 'Coins Rise User',
-            category: payload.category,
-            ticket_subject: payload.subject,
-            ticket_id: payload.ticketId,
-            user_id: payload.uid,
-            submitted_at: submittedFormatted,
-            message: textBody,
-          }),
+          body: formData,
           signal: controller.signal,
         }).finally(() => clearTimeout(timer));
 
@@ -2756,16 +2807,20 @@ export function createApiApp(): Express {
         const isCloudflareChallenge =
           resp.status === 403 &&
           (rawText.includes('__cf_chl_opt') || rawText.includes('Just a moment') || !parsed);
+        const rawMsg =
+          typeof parsed?.message === 'string' && parsed.message.trim() ? parsed.message.trim() : '';
+        const sanitizedMsg = rawMsg.replace(web3FormsKey, '[redacted]');
         const reason = isCloudflareChallenge
-          ? 'Web3Forms blocked server-side delivery (HTTP 403 Cloudflare protection; server-side Web3Forms requires Pro IP whitelisting).'
-          : typeof parsed?.message === 'string' && parsed.message.trim()
-            ? `Web3Forms rejected delivery: ${parsed.message.trim()}`
-            : `Web3Forms delivery failed (HTTP ${resp.status}).`;
-        console.error('Support ticket Web3Forms delivery error:', resp.status, reason);
+          ? 'The Web3Forms email gateway rejected the server request. Please try again in a moment.'
+          : sanitizedMsg
+            ? `Email service error: ${sanitizedMsg}`
+            : `Email delivery failed (HTTP ${resp.status}).`;
+        console.error('Support ticket Web3Forms delivery error:', resp.status, isCloudflareChallenge ? 'Cloudflare 403' : sanitizedMsg || 'unknown');
         return { delivered: false, status: 'failed', reason };
       } catch (err) {
-        console.error('Support ticket Web3Forms request error:', err);
-        return { delivered: false, status: 'failed', reason: 'Web3Forms connection error.' };
+        const msg = err instanceof Error ? err.message : 'Connection error';
+        console.error('Support ticket Web3Forms request error:', msg);
+        return { delivered: false, status: 'failed', reason: 'Could not reach the Web3Forms email service. Please try again.' };
       }
     }
 
@@ -2788,14 +2843,15 @@ export function createApiApp(): Express {
         await transporter.sendMail({
           from: process.env.SUPPORT_FROM_EMAIL?.trim() || `Coins Rise Support <${smtpUser}>`,
           to: recipient,
+          ...(payload.replyEmail ? { replyTo: payload.replyEmail } : {}),
           subject: emailSubject,
           text: textBody,
           html: htmlBody,
         });
         return { delivered: true, status: 'sent' };
       } catch (err) {
-        console.error('Support ticket SMTP delivery error:', err);
-        return { delivered: false, status: 'failed', reason: 'SMTP provider rejected or timed out.' };
+        console.error('Support ticket SMTP delivery error:', err instanceof Error ? err.message : 'SMTP error');
+        return { delivered: false, status: 'failed', reason: 'Email delivery timed out or was rejected. Please try again.' };
       }
     }
 
@@ -2813,6 +2869,7 @@ export function createApiApp(): Express {
           body: JSON.stringify({
             from: process.env.SUPPORT_FROM_EMAIL?.trim() || 'Coins Rise Support <onboarding@resend.dev>',
             to: [recipient],
+            ...(payload.replyEmail ? { reply_to: payload.replyEmail } : {}),
             subject: emailSubject,
             text: textBody,
             html: htmlBody,
@@ -2822,19 +2879,18 @@ export function createApiApp(): Express {
         if (resp.ok) {
           return { delivered: true, status: 'sent' };
         }
-        const errBody = await resp.text().catch(() => '');
-        console.error('Support ticket Resend error:', resp.status, errBody);
-        return { delivered: false, status: 'failed', reason: `Email API error (${resp.status}).` };
+        console.error('Support ticket Resend error:', resp.status);
+        return { delivered: false, status: 'failed', reason: `Email delivery error (${resp.status}).` };
       } catch (err) {
-        console.error('Support ticket Resend delivery error:', err);
-        return { delivered: false, status: 'failed', reason: 'Email API connection error.' };
+        console.error('Support ticket Resend delivery error:', err instanceof Error ? err.message : 'Network error');
+        return { delivered: false, status: 'failed', reason: 'Email service connection error.' };
       }
     }
 
     return {
       delivered: false,
       status: 'not_configured',
-      reason: 'Server email provider credentials (WEB3FORMS_ACCESS_KEY, SMTP_USER/SMTP_PASS, or RESEND_API_KEY) are not configured.',
+      reason: 'Support email service is not configured yet in server Secrets.',
     };
   }
 
@@ -2846,29 +2902,37 @@ export function createApiApp(): Express {
         message: 'Too many support requests submitted recently. Please wait briefly before trying again.',
       });
     }
+    const fullName = sanitizeText(req.body?.fullName, 80);
+    const replyEmail = sanitizeText(req.body?.email, 160).toLowerCase();
     const subject = sanitizeText(req.body?.subject, 120);
-    const rawCategory = sanitizeText(req.body?.category, 80);
+    const rawCategory = sanitizeText(req.body?.category, 80) || 'General Questions';
     const category = isValidSupportCategory(rawCategory) ? rawCategory : '';
     const message = sanitizeText(req.body?.message, 3000);
     const rawReqId = sanitizeText(req.body?.clientRequestId, 80);
     const clientRequestId = /^[a-zA-Z0-9_-]{4,80}$/.test(rawReqId) ? rawReqId : '';
 
+    if (fullName.length < 2) {
+      return res.status(400).json({ error: 'INVALID_FULL_NAME', message: 'Please enter your full name (at least 2 characters).' });
+    }
+    if (!replyEmail || !SUPPORT_EMAIL_REGEX.test(replyEmail)) {
+      return res.status(400).json({ error: 'INVALID_EMAIL', message: 'Please enter a valid email address so our support team can reply to you.' });
+    }
     if (!category) {
       return res.status(400).json({ error: 'INVALID_CATEGORY', message: 'Please select a valid support category.' });
     }
     if (subject.length < 2 || message.length < 10) {
       return res.status(400).json({
         error: 'INVALID_TICKET',
-        message: 'Please enter a subject and a detailed description (at least 10 characters).',
+        message: 'Please enter a subject and a clear message (at least 10 characters).',
       });
     }
 
-    const fingerprint = `${category.toLowerCase()}|${subject.toLowerCase()}|${message.toLowerCase()}`;
+    const fingerprint = `${replyEmail}|${category.toLowerCase()}|${subject.toLowerCase()}|${message.toLowerCase()}`;
     const prevTicket = recentSupportTickets.get(uid);
     if (prevTicket && prevTicket.fingerprint === fingerprint && Date.now() - prevTicket.ts < 120_000) {
       return res.status(409).json({
         error: 'DUPLICATE_REQUEST',
-        message: 'This identical support request was just submitted. Check Your Tickets below.',
+        message: 'This identical support message was just sent. Please check Your Tickets or wait a moment.',
       });
     }
 
@@ -2876,7 +2940,7 @@ export function createApiApp(): Express {
       const idemKey = `support:${uid}:${clientRequestId}`;
       const seenAt = idempotencySeen.get(idemKey);
       if (seenAt && Date.now() - seenAt < 10 * 60_000) {
-        return res.status(409).json({ error: 'DUPLICATE_REQUEST', message: 'Duplicate ticket submission ignored.' });
+        return res.status(409).json({ error: 'DUPLICATE_REQUEST', message: 'Duplicate message submission ignored.' });
       }
       idempotencySeen.set(idemKey, Date.now());
     }
@@ -2905,6 +2969,8 @@ export function createApiApp(): Express {
 
       const ref = await adminDb.collection('supportTickets').add({
         userId: uid,
+        fullName,
+        replyEmail,
         displayName,
         subject,
         category,
@@ -2916,10 +2982,10 @@ export function createApiApp(): Express {
         createdAt: nowIso,
       });
 
-      recentSupportTickets.set(uid, { fingerprint, ts: Date.now() });
-
       const emailResult = await sendSupportTicketEmail({
         ticketId: ref.id,
+        fullName,
+        replyEmail,
         subject,
         category,
         message,
@@ -2940,8 +3006,8 @@ export function createApiApp(): Express {
         return res.status(isNotConfigured ? 503 : 502).json({
           error: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
           message: isNotConfigured
-            ? 'Your ticket was saved under Your Tickets (Open), but server email delivery requires WEB3FORMS_ACCESS_KEY or SMTP/Resend credentials to be configured.'
-            : `Your ticket was saved under Your Tickets (Open), but email delivery failed. ${emailResult.reason || 'Please retry from Your Tickets.'}`,
+            ? 'Your message could not be delivered right now because the server email service is not configured yet. Please check your Secrets configuration.'
+            : `We could not send your message right now. ${emailResult.reason || 'Please try again shortly.'}`,
           ticketId: ref.id,
           status: 'open',
           createdAt: nowIso,
@@ -2949,6 +3015,8 @@ export function createApiApp(): Express {
           emailDeliveryStatus: emailResult.status,
         });
       }
+
+      recentSupportTickets.set(uid, { fingerprint, ts: Date.now() });
 
       return res.json({
         ticketId: ref.id,
@@ -2997,8 +3065,10 @@ export function createApiApp(): Express {
       const userData = userSnap.exists ? userSnap.data() : undefined;
       const emailResult = await sendSupportTicketEmail({
         ticketId,
+        fullName: sanitizeText(data.fullName, 80) || sanitizeText(data.displayName, 48) || `Miner ${uid.slice(0, 6).toUpperCase()}`,
+        replyEmail: sanitizeText(data.replyEmail, 160),
         subject: sanitizeText(data.subject, 120),
-        category: sanitizeText(data.category, 80),
+        category: sanitizeText(data.category, 80) || 'General Questions',
         message: sanitizeText(data.message, 3000),
         displayName: sanitizeText(data.displayName, 48) || `Miner ${uid.slice(0, 6).toUpperCase()}`,
         uid,
@@ -3017,7 +3087,7 @@ export function createApiApp(): Express {
         return res.status(isNotConfigured ? 503 : 502).json({
           error: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
           message: isNotConfigured
-            ? 'Email delivery is still waiting for server email provider configuration (WEB3FORMS_ACCESS_KEY or SMTP/Resend).'
+            ? 'Email delivery is still waiting for the server email service secret to be configured.'
             : `Email delivery retry failed. ${emailResult.reason || 'Your ticket remains safely saved.'}`,
           ticketId,
           status: data.status || 'open',

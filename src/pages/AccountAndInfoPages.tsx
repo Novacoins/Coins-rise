@@ -1,11 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Award,
   Bell,
   Calendar,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -14,7 +12,6 @@ import {
   Pickaxe,
   RefreshCw,
   Search,
-  Send,
   Settings as SettingsIcon,
   Shield,
   ShieldAlert,
@@ -37,7 +34,6 @@ import {
   getCountryByCode,
   getVerificationBadgeForCount,
   MINING_AVATARS,
-  SUPPORT_CATEGORIES,
   TIER_CONFIG,
   VERIFICATION_BADGE_INFO,
   WORLD_COUNTRIES,
@@ -45,6 +41,7 @@ import {
 import { TierSymbol } from '../components/TierSymbol';
 import { MinerAvatarBadge, VerificationBadge } from '../components/IdentityVisuals';
 import { PROFILE_CARD_VISUALS } from '../lib/cardVisuals';
+import { SupportContactForm, SupportTicketItem } from '../components/SupportContactForm';
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -729,17 +726,10 @@ export const ProfilePage: React.FC = () => {
 
 export const SupportPage: React.FC = () => {
   const { firebaseUser, setTourOpen, apiFetch, notify, navigate, iamSetupRequired } = useCoinsRise();
-  const [subject, setSubject] = useState('');
-  const [category, setCategory] = useState<string>(SUPPORT_CATEGORIES[0]);
-  const [message, setMessage] = useState('');
-  const [sending, setSending] = useState(false);
   const [retryingTicketId, setRetryingTicketId] = useState<string | null>(null);
-  const [tickets, setTickets] = useState<any[]>([]);
-  const [clientRequestId, setClientRequestId] = useState(
-    () => `sup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-  );
-  const [submittedNotice, setSubmittedNotice] = useState<{ ticketId: string; category: string } | null>(null);
-  const [deliveryError, setDeliveryError] = useState<{ ticketId?: string; message: string } | null>(null);
+  const [tickets, setTickets] = useState<SupportTicketItem[]>([]);
+  const [retryNotice, setRetryNotice] = useState<{ ticketId: string; category: string; email?: string } | null>(null);
+  const [retryError, setRetryError] = useState<{ ticketId?: string; message: string } | null>(null);
 
   useEffect(() => {
     if (!firebaseUser?.uid || iamSetupRequired) return;
@@ -747,7 +737,7 @@ export const SupportPage: React.FC = () => {
     getDocs(
       query(collection(db, 'supportTickets'), where('userId', '==', uid), orderBy('createdAt', 'desc'))
     )
-      .then((snap) => setTickets(snap.docs.map((d) => ({ id: d.id, ...d.data() }))))
+      .then((snap) => setTickets(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupportTicketItem, 'id'>) }))))
       .catch(() =>
         apiFetch('/api/user/support-tickets')
           .then((res) => setTickets(res?.tickets || []))
@@ -755,85 +745,15 @@ export const SupportPage: React.FC = () => {
       );
   }, [firebaseUser?.uid, iamSetupRequired, apiFetch]);
 
-  const submitTicket = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (sending) return;
-    const cleanSubject = subject.trim();
-    const cleanMessage = message.trim();
-    if (cleanSubject.length < 2) {
-      notify('error', 'Please enter a short subject for your request.');
-      return;
-    }
-    if (cleanMessage.length < 10) {
-      notify('error', 'Please write a detailed description (at least 10 characters).');
-      return;
-    }
-
-    setSending(true);
-    setSubmittedNotice(null);
-    setDeliveryError(null);
-    try {
-      const res = await apiFetch('/api/support/ticket', {
-        method: 'POST',
-        body: JSON.stringify({
-          subject: cleanSubject,
-          category,
-          message: cleanMessage,
-          clientRequestId,
-        }),
-      });
-      if (!res?.emailDelivered) {
-        throw Object.assign(
-          new Error('Your ticket was saved, but email delivery could not be confirmed. Please retry.'),
-          { payload: res }
-        );
-      }
-
-      const newTicket = {
-        id: res.ticketId,
-        subject: cleanSubject,
-        category,
-        message: cleanMessage,
-        status: 'open',
-        emailDelivered: true,
-        emailDeliveryStatus: 'sent',
-        createdAt: res.createdAt,
-      };
-      setTickets((prev) => [newTicket, ...prev.filter((t) => t.id !== res.ticketId)]);
-      setSubmittedNotice({ ticketId: res.ticketId, category });
-      setSubject('');
-      setMessage('');
-      setClientRequestId(`sup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-      notify('success', 'Your support request has been submitted successfully. Our support team will review your message.');
-    } catch (err: any) {
-      const savedTicketId = err?.payload?.ticketId;
-      if (savedTicketId) {
-        const preservedTicket = {
-          id: savedTicketId,
-          subject: cleanSubject,
-          category,
-          message: cleanMessage,
-          status: err?.payload?.status || 'open',
-          emailDelivered: false,
-          emailDeliveryStatus: err?.payload?.emailDeliveryStatus || 'failed',
-          createdAt: err?.payload?.createdAt || new Date().toISOString(),
-        };
-        setTickets((prev) => [preservedTicket, ...prev.filter((t) => t.id !== savedTicketId)]);
-        setSubject('');
-        setMessage('');
-        setClientRequestId(`sup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-      }
-      const errMsg = err?.message || 'Could not deliver support ticket email.';
-      setDeliveryError({ ticketId: savedTicketId, message: errMsg });
-      notify('error', errMsg);
-    } finally {
-      setSending(false);
-    }
+  const handleTicketCreated = (ticket: SupportTicketItem) => {
+    setTickets((prev) => [ticket, ...prev.filter((t) => t.id !== ticket.id)]);
   };
 
   const handleRetryEmail = async (ticketId: string) => {
     if (retryingTicketId) return;
     setRetryingTicketId(ticketId);
+    setRetryNotice(null);
+    setRetryError(null);
     try {
       const res = await apiFetch(`/api/support/ticket/${encodeURIComponent(ticketId)}/retry-email`, {
         method: 'POST',
@@ -847,12 +767,12 @@ export const SupportPage: React.FC = () => {
           )
         );
         const target = tickets.find((t) => t.id === ticketId);
-        setDeliveryError(null);
-        setSubmittedNotice({
+        setRetryNotice({
           ticketId,
           category: target?.category || 'Support',
+          email: target?.replyEmail,
         });
-        notify('success', 'Your support request has been submitted successfully. Our support team will review your message.');
+        notify('success', 'Your message has been sent successfully! Our support team will get back to you.');
       }
     } catch (err: any) {
       const errMsg = err?.message || 'Email delivery retry failed. Your ticket remains saved.';
@@ -867,7 +787,7 @@ export const SupportPage: React.FC = () => {
             : t
         )
       );
-      setDeliveryError({ ticketId, message: errMsg });
+      setRetryError({ ticketId, message: errMsg });
       notify('error', errMsg);
     } finally {
       setRetryingTicketId(null);
@@ -876,28 +796,28 @@ export const SupportPage: React.FC = () => {
 
   return (
     <div className="max-w-3xl mx-auto space-y-4">
-      <div className="rounded-2xl bg-[#110e08] border border-[#f5b726]/45 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="rounded-2xl bg-[#110e08] border border-[#f5b726]/45 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-[#f5b726] flex items-center gap-2">
             <Headphones className="w-6 h-6" />
             Help &amp; Support
           </h1>
           <p className="text-xs text-stone-400 mt-1">
-            Replay the 12-step Coins Rise guided walkthrough anytime or submit a structured support request.
+            Contact our support team by email, view your submitted tickets, or replay the 12-step Coins Rise guided walkthrough.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => navigate('faq')}
-            className="px-3.5 py-2.5 rounded-xl border border-[#f5b726]/40 text-[#fde68a] font-semibold text-xs cursor-pointer"
+            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#f5b726]/40 text-[#fde68a] font-semibold text-xs cursor-pointer"
           >
             View FAQ
           </button>
           <button
             type="button"
             onClick={() => setTourOpen(true)}
-            className="px-4 py-2.5 rounded-xl bg-[#f5b726] text-black font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#f5b726] text-black font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Compass className="w-4 h-4" />
             Replay Guided Tour
@@ -905,124 +825,19 @@ export const SupportPage: React.FC = () => {
         </div>
       </div>
 
-      <form onSubmit={submitTicket} className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-5 space-y-3.5">
-        <div>
-          <h2 className="text-sm font-bold text-white">Submit a Support Request</h2>
-          <p className="text-[11px] text-stone-400 mt-0.5">
-            Choose the category that best matches your issue and provide clear details so our support team can assist you.
-          </p>
-        </div>
+      <SupportContactForm
+        title="Send a Support Request"
+        subtitle="Explain your problem, ask a question, report a technical issue, or request assistance. Replies are sent to the email address you provide below."
+        onTicketCreated={handleTicketCreated}
+        externalNotice={retryNotice}
+        externalError={retryError}
+        onClearExternalFeedback={() => {
+          setRetryNotice(null);
+          setRetryError(null);
+        }}
+      />
 
-        {submittedNotice && (
-          <div
-            role="status"
-            className="rounded-xl bg-emerald-950/50 border border-emerald-500/45 p-3.5 text-xs text-emerald-100 flex items-start gap-2.5"
-          >
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-bold text-emerald-200">
-                Your support request has been submitted successfully. Our support team will review your message.
-              </div>
-              <div className="text-emerald-100/90 mt-1">
-                Category: <strong className="text-white">{submittedNotice.category}</strong> · Ticket ID:{' '}
-                <span className="font-mono-tabular text-[#fde68a]">{submittedNotice.ticketId}</span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {deliveryError && (
-          <div
-            role="alert"
-            className="rounded-xl bg-red-950/50 border border-red-500/45 p-3.5 text-xs text-red-100 flex items-start gap-2.5"
-          >
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-bold text-red-200">Email Delivery Not Completed</div>
-              <div className="text-red-100/90 mt-0.5">{deliveryError.message}</div>
-              {deliveryError.ticketId && (
-                <div className="text-red-200/80 mt-1">
-                  Preserved Ticket ID:{' '}
-                  <span className="font-mono-tabular text-[#fde68a]">{deliveryError.ticketId}</span>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label htmlFor="support-subject" className="text-[11px] font-semibold text-stone-300 block">
-              Subject
-            </label>
-            <input
-              id="support-subject"
-              type="text"
-              required
-              minLength={2}
-              maxLength={120}
-              disabled={sending}
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="Brief summary of your question or issue"
-              className="w-full bg-black/50 border border-stone-700 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726] disabled:opacity-60"
-            />
-          </div>
-          <div className="space-y-1">
-            <label htmlFor="support-category" className="text-[11px] font-semibold text-stone-300 block">
-              Category
-            </label>
-            <select
-              id="support-category"
-              required
-              disabled={sending}
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="w-full bg-black/50 border border-stone-700 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#f5b726] disabled:opacity-60"
-            >
-              {SUPPORT_CATEGORIES.map((cat) => (
-                <option key={cat} value={cat} className="bg-[#110e09] text-white">
-                  {cat}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label htmlFor="support-description" className="text-[11px] font-semibold text-stone-300 block">
-            Description
-          </label>
-          <textarea
-            id="support-description"
-            rows={5}
-            required
-            minLength={10}
-            maxLength={3000}
-            disabled={sending}
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="Describe your question or problem in detail (minimum 10 characters)…"
-            className="w-full bg-black/50 border border-stone-700 rounded-xl p-3 text-sm text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726] disabled:opacity-60"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="submit"
-            disabled={sending || iamSetupRequired}
-            className="px-5 py-2.5 rounded-xl bg-[#f5b726] hover:bg-[#fbbf24] text-black font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Send className="w-3.5 h-3.5" />
-            {sending ? 'Submitting…' : 'Submit Ticket'}
-          </button>
-          <span className="text-[11px] text-stone-400">
-            Delivered securely to the Coins Rise support team.
-          </span>
-        </div>
-      </form>
-
-      <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-4 space-y-2.5">
+      <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-4 sm:p-5 space-y-2.5">
         <h3 className="text-sm font-bold text-white">Your Tickets</h3>
         {tickets.length === 0 ? (
           <div className="text-xs text-stone-400 py-2">No support tickets submitted yet.</div>
@@ -1033,12 +848,17 @@ export const SupportPage: React.FC = () => {
             return (
               <div key={t.id} className="rounded-xl bg-black/40 border border-stone-800 p-3 text-xs space-y-2">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-white">{t.subject}</div>
-                    <div className="text-stone-400 mt-0.5">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-white break-words">{t.subject}</div>
+                    <div className="text-stone-400 mt-0.5 break-words">
                       {t.category} · {new Date(t.createdAt).toLocaleString()} ·{' '}
                       <span className="font-mono-tabular text-stone-500">Ref #{String(t.id).slice(0, 8)}</span>
                     </div>
+                    {t.replyEmail && (
+                      <div className="text-[11px] text-stone-500 mt-0.5 break-all">
+                        Reply email: {t.replyEmail}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <span
@@ -1053,7 +873,7 @@ export const SupportPage: React.FC = () => {
                   </div>
                 </div>
                 {t.message && (
-                  <p className="text-stone-300 whitespace-pre-wrap leading-relaxed">{t.message}</p>
+                  <p className="text-stone-300 whitespace-pre-wrap leading-relaxed break-words">{t.message}</p>
                 )}
                 {emailPending && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-950/35 border border-red-500/35 px-2.5 py-2 text-[11px] text-red-200">
