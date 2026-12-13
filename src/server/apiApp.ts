@@ -2755,14 +2755,10 @@ export function createApiApp(): Express {
       </div>
     `;
 
+    let web3FormsFailureReason = '';
     const web3FormsKey = resolveWeb3FormsAccessKey();
     if (web3FormsKey) {
       try {
-        const publicSiteOrigin =
-          resolvePublicReferralBaseUrl(
-            process.env.APP_URL?.trim() || '',
-            process.env.PUBLIC_APP_URL?.trim() || process.env.VITE_PUBLIC_SITE_URL?.trim() || ''
-          ).baseUrl || 'https://coins-rise.web.app';
         const formData = new FormData();
         formData.append('access_key', web3FormsKey);
         formData.append('subject', emailSubject);
@@ -2785,8 +2781,7 @@ export function createApiApp(): Express {
           method: 'POST',
           headers: {
             Accept: 'application/json',
-            Origin: publicSiteOrigin,
-            Referer: `${publicSiteOrigin}/`,
+            'User-Agent': 'curl/8.5.0',
           },
           body: formData,
           signal: controller.signal,
@@ -2810,17 +2805,24 @@ export function createApiApp(): Express {
         const rawMsg =
           typeof parsed?.message === 'string' && parsed.message.trim() ? parsed.message.trim() : '';
         const sanitizedMsg = rawMsg.replace(web3FormsKey, '[redacted]');
-        const reason = isCloudflareChallenge
-          ? 'The Web3Forms email gateway rejected the server request. Please try again in a moment.'
-          : sanitizedMsg
-            ? `Email service error: ${sanitizedMsg}`
-            : `Email delivery failed (HTTP ${resp.status}).`;
-        console.error('Support ticket Web3Forms delivery error:', resp.status, isCloudflareChallenge ? 'Cloudflare 403' : sanitizedMsg || 'unknown');
-        return { delivered: false, status: 'failed', reason };
+        const isPlanRestriction =
+          resp.status === 403 && /client side|pro plan is required/i.test(sanitizedMsg);
+        web3FormsFailureReason = isPlanRestriction
+          ? 'Your ticket was saved, but Web3Forms blocks server-side delivery on Free plans. Configure Gmail SMTP (SMTP_USER / SMTP_PASS), Resend, or Web3Forms Pro to deliver emails from the server.'
+          : isCloudflareChallenge
+            ? 'The Web3Forms email gateway rejected the server request (HTTP 403). Please try again or use Gmail SMTP / Web3Forms Pro.'
+            : sanitizedMsg
+              ? sanitizedMsg
+              : `Email delivery failed (HTTP ${resp.status}).`;
+        console.warn(
+          'Support ticket Web3Forms delivery blocked:',
+          resp.status,
+          isCloudflareChallenge ? 'Cloudflare 403' : sanitizedMsg || 'unknown'
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Connection error';
-        console.error('Support ticket Web3Forms request error:', msg);
-        return { delivered: false, status: 'failed', reason: 'Could not reach the Web3Forms email service. Please try again.' };
+        console.warn('Support ticket Web3Forms request error:', msg);
+        web3FormsFailureReason = 'Could not reach the Web3Forms email service. Please try again.';
       }
     }
 
@@ -2885,6 +2887,10 @@ export function createApiApp(): Express {
         console.error('Support ticket Resend delivery error:', err instanceof Error ? err.message : 'Network error');
         return { delivered: false, status: 'failed', reason: 'Email service connection error.' };
       }
+    }
+
+    if (web3FormsFailureReason) {
+      return { delivered: false, status: 'failed', reason: web3FormsFailureReason };
     }
 
     return {
