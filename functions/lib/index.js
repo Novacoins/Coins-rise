@@ -90,7 +90,7 @@ var TIER_CONFIG = {
 };
 var PLUS_5_THRESHOLD_DAYS = 37;
 var PLUS_5_THRESHOLD_MS = PLUS_5_THRESHOLD_DAYS * 24 * 60 * 60 * 1e3;
-var TAP_REWARD_CRT = 5e-9;
+var TAP_REWARD_CRT = 5;
 var TAP_COOLDOWN_MS = 1200;
 var DAILY_TAP_LIMIT = 80;
 var REFERRAL_COMMISSION_RATE = 0.05;
@@ -282,7 +282,7 @@ var ACHIEVEMENTS_CATALOG = [
   {
     id: "journey_miner",
     name: "Journey Miner",
-    description: "First successful valid mining tap (+0.000000005 CRT).",
+    description: "First successful valid mining tap (+5 CRT).",
     metal: "bronze",
     target: 1,
     rewardCrt: 25,
@@ -393,7 +393,7 @@ var TASKS_CATALOG = [
   {
     id: "first_10_taps",
     title: "Strike the Gold Vein 10 Times",
-    description: "Trigger 10 server-validated mining rewards (+0.000000005 CRT each).",
+    description: "Trigger 10 server-validated mining rewards (+5 CRT each).",
     eligibility: "Cooldown-verified taps only",
     target: 10,
     metric: "tapCount",
@@ -736,11 +736,62 @@ function getCountryByCode(code) {
 }
 
 // ../src/server/apiApp.ts
-var FIREBASE_PROJECT_ID = "coins-rise";
-var STORAGE_BUCKET = "coins-rise.firebasestorage.app";
+var FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID?.trim() || "coins-rise";
+var STORAGE_BUCKET = process.env.FIREBASE_STORAGE_BUCKET?.trim() || "coins-rise.firebasestorage.app";
 var MIN_AUTO_MINING_QUALIFY_CRT = 1e-8;
+var firebaseCredentialMode = "adc";
+var firebaseCredentialNotice = "";
+function parseServiceAccountFromEnv() {
+  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (rawJson) {
+    try {
+      const decoded = rawJson.startsWith("{") ? rawJson : Buffer.from(rawJson, "base64").toString("utf8");
+      const parsed = JSON.parse(decoded);
+      if (parsed && typeof parsed.client_email === "string" && typeof parsed.private_key === "string") {
+        return {
+          projectId: parsed.project_id || FIREBASE_PROJECT_ID,
+          clientEmail: parsed.client_email,
+          privateKey: parsed.private_key.replace(/\\n/g, "\n")
+        };
+      }
+      firebaseCredentialNotice = "FIREBASE_SERVICE_ACCOUNT_JSON is missing required client_email or private_key fields.";
+    } catch {
+      firebaseCredentialNotice = "FIREBASE_SERVICE_ACCOUNT_JSON could not be parsed as valid JSON or base64 JSON.";
+    }
+    return null;
+  }
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
+  if (clientEmail && privateKey) {
+    return {
+      projectId: FIREBASE_PROJECT_ID,
+      clientEmail,
+      privateKey: privateKey.replace(/\\n/g, "\n")
+    };
+  }
+  return null;
+}
 function getFirebaseServices() {
-  const adminApp = (0, import_app.getApps)().length ? (0, import_app.getApp)() : (0, import_app.initializeApp)({ projectId: FIREBASE_PROJECT_ID, storageBucket: STORAGE_BUCKET });
+  let adminApp;
+  if ((0, import_app.getApps)().length) {
+    adminApp = (0, import_app.getApp)();
+  } else {
+    const serviceAccount = parseServiceAccountFromEnv();
+    if (serviceAccount) {
+      firebaseCredentialMode = "service-account";
+      adminApp = (0, import_app.initializeApp)({
+        credential: (0, import_app.cert)(serviceAccount),
+        projectId: serviceAccount.projectId || FIREBASE_PROJECT_ID,
+        storageBucket: STORAGE_BUCKET
+      });
+    } else {
+      firebaseCredentialMode = firebaseCredentialNotice ? "error" : "adc";
+      adminApp = (0, import_app.initializeApp)({
+        projectId: FIREBASE_PROJECT_ID,
+        storageBucket: STORAGE_BUCKET
+      });
+    }
+  }
   return {
     adminAuth: (0, import_auth.getAuth)(adminApp),
     adminDb: (0, import_firestore.getFirestore)(adminApp),
@@ -816,12 +867,13 @@ function buildIntegrationStatus() {
 }
 function handleFirestoreAdminError(err, res) {
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("PERMISSION_DENIED") || msg.includes("7 PERMISSION_DENIED") || msg.includes("Could not load the default credentials") || msg.includes("Missing or insufficient permissions")) {
+  if (msg.includes("PERMISSION_DENIED") || msg.includes("7 PERMISSION_DENIED") || msg.includes("Could not load the default credentials") || msg.includes("Missing or insufficient permissions") || msg.includes("Unable to detect a Project Id")) {
+    const isMissingCreds = msg.includes("Could not load the default credentials") || msg.includes("Unable to detect a Project Id");
     return res.status(503).json({
       error: "IAM_SETUP_REQUIRED",
       projectId: FIREBASE_PROJECT_ID,
-      message: "Server-side Firestore access requires granting the AI Studio service account roles/datastore.user and roles/serviceusage.serviceUsageConsumer on project coins-rise.",
-      details: msg
+      message: isMissingCreds ? "Backend Firebase Admin credentials are missing. Add FIREBASE_SERVICE_ACCOUNT_JSON in Render Environment Variables." : "Server-side Firestore access requires granting the backend service account Firestore permissions on project coins-rise.",
+      details: firebaseCredentialNotice || msg
     });
   }
   console.error("Backend error:", err);
@@ -877,12 +929,69 @@ async function moderateContentServer(text) {
     return { status: "approved", usedOpenAi: false };
   }
 }
+function isAllowedCorsOrigin(origin) {
+  const clean = origin.trim().replace(/\/+$/, "").toLowerCase();
+  if (!clean) return false;
+  const exactAllowed = /* @__PURE__ */ new Set([
+    "https://coins-rise.web.app",
+    "https://coins-rise.firebaseapp.com"
+  ]);
+  const envOrigins = [
+    process.env.PUBLIC_APP_URL,
+    process.env.VITE_PUBLIC_SITE_URL,
+    process.env.APP_URL,
+    ...(process.env.ALLOWED_ORIGINS || "").split(",")
+  ];
+  for (const candidate of envOrigins) {
+    const norm = String(candidate || "").trim().replace(/\/+$/, "").toLowerCase();
+    if (norm && /^https?:\/\//.test(norm)) {
+      exactAllowed.add(norm);
+    }
+  }
+  if (exactAllowed.has(clean)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/.test(clean)) return true;
+  if (/^https:\/\/ais-(dev|pre)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/.test(clean)) return true;
+  return false;
+}
 function createApiApp() {
   const { adminAuth, adminDb, adminStorage } = getFirebaseServices();
   const OWNER_ADMIN_EMAIL = (process.env.ADMIN_BOOTSTRAP_EMAIL?.trim() || "").toLowerCase();
   const app = (0, import_express.default)();
+  app.set("trust proxy", 1);
+  app.use((req, res, next) => {
+    const reqOrigin = req.headers.origin;
+    if (typeof reqOrigin === "string" && reqOrigin.length > 0) {
+      if (isAllowedCorsOrigin(reqOrigin)) {
+        res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "Authorization, Content-Type, X-Requested-With, Idempotency-Key"
+        );
+        res.setHeader("Access-Control-Max-Age", "86400");
+      } else if (req.method === "OPTIONS") {
+        return res.status(403).json({
+          error: "ORIGIN_NOT_ALLOWED",
+          message: "Origin is not permitted by Coins Rise CORS policy."
+        });
+      }
+    }
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
+    }
+    return next();
+  });
   app.use(import_express.default.json({ limit: "512kb" }));
   async function requireAuth(req, res, next) {
+    if (firebaseCredentialNotice && firebaseCredentialMode === "error") {
+      return res.status(503).json({
+        error: "IAM_SETUP_REQUIRED",
+        projectId: FIREBASE_PROJECT_ID,
+        message: "Backend Firebase Admin credentials are misconfigured.",
+        details: firebaseCredentialNotice
+      });
+    }
     const authHeader = req.headers.authorization || "";
     if (!authHeader.startsWith("Bearer ")) {
       return res.status(401).json({ error: "UNAUTHORIZED", message: "Missing Bearer token." });
@@ -896,9 +1005,13 @@ function createApiApp() {
       req.user = decoded;
       return next();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : "Invalid Firebase ID token.";
+      if (msg.includes("Could not load the default credentials") || msg.includes("Unable to detect a Project Id")) {
+        return handleFirestoreAdminError(err, res);
+      }
       return res.status(401).json({
         error: "INVALID_TOKEN",
-        message: err instanceof Error ? err.message : "Invalid Firebase ID token."
+        message: msg
       });
     }
   }
@@ -1141,6 +1254,8 @@ function createApiApp() {
     const nowIso = now.toISOString();
     const todayKey = getAfricaLagosDateKey(now);
     const requestedRefCode = sanitizeText(req.body?.referralCode, 24).toUpperCase();
+    const rawDeviceId = sanitizeText(req.body?.deviceId, 80);
+    const deviceId = /^[a-zA-Z0-9_-]{8,80}$/.test(rawDeviceId) ? rawDeviceId : "";
     try {
       const configRef = adminDb.doc("config/platform");
       const configSnap = await configRef.get();
@@ -1229,6 +1344,8 @@ function createApiApp() {
             reducedMotion: false,
             notificationsEnabled: true,
             role: isAdminCaller ? "admin" : "user",
+            deviceId,
+            lastDeviceSeenAt: nowIso,
             createdAt: nowIso,
             updatedAt: import_firestore.FieldValue.serverTimestamp()
           };
@@ -1309,6 +1426,8 @@ function createApiApp() {
           miningActions: nextMiningActions,
           isAnonymous: req.user.firebase?.sign_in_provider === "anonymous",
           linkedEmail: req.user.email || data.linkedEmail || "",
+          ...deviceId && !data.deviceId ? { deviceId } : {},
+          lastDeviceSeenAt: nowIso,
           updatedAt: import_firestore.FieldValue.serverTimestamp()
         };
         if (settlement.unlockedPlus5Now && settlement.plus5UnlockedAtMs) {
@@ -1621,7 +1740,7 @@ function createApiApp() {
           timestamp: nowIso,
           sourceId: clientRequestId,
           status: "approved",
-          description: `Mining strike #${newDailyTapCount} today (Lifetime #${newTapCount}) (+0.000000005 CRT)`,
+          description: `Mining strike #${newDailyTapCount} today (Lifetime #${newTapCount}) (+5 CRT)`,
           previousBalance: settledBalance,
           newBalance: nextBalance,
           balanceAfter: nextBalance
@@ -2537,7 +2656,7 @@ data: ${JSON.stringify({ message: err.message })}
           "x-cg-demo-api-key": apiKey
         }
       });
-      if (resp.status === 401 || resp.status === 403) {
+      if (resp.status === 401 || resp.status === 403 || resp.status === 400) {
         const proUrl = `https://pro-api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
           ids
         )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
@@ -2549,12 +2668,27 @@ data: ${JSON.stringify({ message: err.message })}
         });
       }
       if (!resp.ok) {
+        resp = await fetch(url, {
+          headers: { accept: "application/json" }
+        });
+      }
+      if (!resp.ok) {
+        if (marketCache?.assets?.length) {
+          return res.json({
+            configured: true,
+            setupRequired: false,
+            cached: true,
+            stale: true,
+            updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+            assets: marketCache.assets
+          });
+        }
         return res.status(502).json({
           configured: true,
           setupRequired: false,
           error: "COINGECKO_UPSTREAM_ERROR",
           message: `CoinGecko API returned HTTP ${resp.status}. Check your API plan or rate limits.`,
-          assets: marketCache?.assets || []
+          assets: []
         });
       }
       const assets = await resp.json();
@@ -2567,12 +2701,22 @@ data: ${JSON.stringify({ message: err.message })}
         assets
       });
     } catch (err) {
+      if (marketCache?.assets?.length) {
+        return res.json({
+          configured: true,
+          setupRequired: false,
+          cached: true,
+          stale: true,
+          updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+          assets: marketCache.assets
+        });
+      }
       return res.status(502).json({
         configured: true,
         setupRequired: false,
         error: "COINGECKO_FETCH_FAILED",
         message: err instanceof Error ? err.message : "Unable to reach CoinGecko.",
-        assets: marketCache?.assets || []
+        assets: []
       });
     }
   });
@@ -3479,7 +3623,7 @@ var PLUS_5_THRESHOLD_MS2 = PLUS_5_THRESHOLD_DAYS2 * 24 * 60 * 60 * 1e3;
 var RATE_PLUS_2 = 2e-9;
 var RATE_PLUS_5 = 5e-9;
 var RATE_PLUS_10 = 1e-8;
-var TAP_REWARD_CRT2 = 5e-9;
+var TAP_REWARD_CRT2 = 5;
 var TAP_COOLDOWN_MS2 = 1200;
 var DAILY_TAP_LIMIT2 = 80;
 var REFERRAL_COMMISSION_RATE2 = 0.05;
@@ -3816,7 +3960,7 @@ var claimMiningTap = (0, import_https.onCall)(async (request) => {
       timestamp: nowIso,
       sourceId: requestId,
       status: "approved",
-      description: `Mining strike #${nextDailyTapCount} today (Lifetime #${nextTapCount}) (+0.000000005 CRT)`,
+      description: `Mining strike #${nextDailyTapCount} today (Lifetime #${nextTapCount}) (+5 CRT)`,
       previousBalance: settledBal,
       newBalance: nextBalance,
       balanceAfter: nextBalance

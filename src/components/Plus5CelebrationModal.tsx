@@ -3,6 +3,7 @@ import confetti from 'canvas-confetti';
 import { Coins } from 'lucide-react';
 import { useCoinsRise } from '../context/CoinsRiseContext';
 import { TierSymbol } from './TierSymbol';
+import { TIER_CONFIG } from '../shared/constants';
 import { playRewardChime } from '../lib/sound';
 
 export const Plus5CelebrationModal: React.FC = () => {
@@ -49,7 +50,9 @@ export const Plus5CelebrationModal: React.FC = () => {
         </div>
         <p className="text-sm text-stone-300 leading-relaxed">
           Your automatic 24/7 mining speed has upgraded to{' '}
-          <span className="font-mono-tabular font-semibold text-emerald-300">0.000000005 CRT / sec</span>.
+          <span className="font-mono-tabular font-semibold text-emerald-300">
+            {TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT / sec
+          </span>.
           Your existing CRT balance has been preserved and updated.
         </p>
         <div className="flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-black/50 border border-[#f5b726]/30 text-xs text-[#fde68a]">

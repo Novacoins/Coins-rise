@@ -15,6 +15,7 @@ import {
   auth,
   db,
   ensureAnonymousSession,
+  getOrCreateBrowserDeviceId,
   handleFirestoreError,
   OperationType,
   testFirestoreConnection,
@@ -82,6 +83,7 @@ export interface UserProfileData {
   avatarId?: string;
   completedAchievementsCount?: number;
   verificationBadgeTier?: VerificationBadgeTier;
+  deviceId?: string;
   createdAt: string;
 }
 
@@ -119,6 +121,7 @@ interface CoinsRiseContextValue {
   loading: boolean;
   iamSetupRequired: boolean;
   iamErrorMessage: string;
+  connectionError: string;
   offline: boolean;
   currentRoute: PageRoute;
   navigate: (route: PageRoute, sectionId?: string) => void;
@@ -191,6 +194,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [loading, setLoading] = useState(true);
   const [iamSetupRequired, setIamSetupRequired] = useState(false);
   const [iamErrorMessage, setIamErrorMessage] = useState('');
+  const [connectionError, setConnectionError] = useState('');
   const [offline, setOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
   const [currentRoute, setCurrentRoute] = useState<PageRoute>('home');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -302,7 +306,10 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
 
-      const data = await resp.json().catch(() => ({}));
+      const contentType = resp.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? await resp.json().catch(() => ({}))
+        : {};
       if (typeof data?.serverTime === 'string') {
         const srvMs = Date.parse(data.serverTime);
         if (Number.isFinite(srvMs)) {
@@ -314,7 +321,11 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setIamSetupRequired(true);
           setIamErrorMessage(data.message || 'Server credentials or IAM permissions needed for coins-rise.');
         }
-        const err = new Error(data?.message || `Request failed (${resp.status})`);
+        const fallbackMsg =
+          resp.status === 404 && !contentType.includes('application/json')
+            ? `Backend API endpoint (${path}) was not found (404). Verify your Render backend URL / VITE_API_BASE_URL configuration.`
+            : `Request failed (${resp.status})`;
+        const err = new Error(data?.message || fallbackMsg);
         (err as any).code = data?.error || `HTTP_${resp.status}`;
         (err as any).payload = data;
         throw err;
@@ -338,6 +349,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const refreshSession = useCallback(async () => {
     try {
       const pendingRef = captureUrlReferralParam();
+      const deviceId = getOrCreateBrowserDeviceId();
       const data = await apiFetch<{
         user: UserProfileData;
         isAdmin: boolean;
@@ -345,12 +357,21 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         integrations?: IntegrationStatus;
       }>('/api/session/init', {
         method: 'POST',
-        body: JSON.stringify(pendingRef ? { referralCode: pendingRef } : {}),
+        body: JSON.stringify({
+          ...(pendingRef ? { referralCode: pendingRef } : {}),
+          ...(deviceId ? { deviceId } : {}),
+        }),
       });
 
       setIamSetupRequired(false);
       setIamErrorMessage('');
+      setConnectionError('');
       setUser(data.user);
+      try {
+        localStorage.setItem('coinsrise_active_uid', data.user.uid);
+      } catch {
+        // ignore storage quota errors
+      }
       setIsAdmin(Boolean(data.isAdmin));
       if (data.platformConfig) setPlatformConfig(data.platformConfig);
       if (data.integrations) setIntegrations(data.integrations);
@@ -410,6 +431,9 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (err?.code === 'IAM_SETUP_REQUIRED') {
         setIamSetupRequired(true);
         setIamErrorMessage(err.message);
+        setConnectionError('');
+      } else {
+        setConnectionError(err?.message || 'Unable to connect to the Coins Rise server.');
       }
     } finally {
       setLoading(false);
@@ -712,6 +736,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     loading,
     iamSetupRequired,
     iamErrorMessage,
+    connectionError,
     offline,
     currentRoute,
     navigate,

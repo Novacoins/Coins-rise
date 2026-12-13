@@ -1273,10 +1273,10 @@ export const AboutPage: React.FC = () => (
         </p>
         <div className="rounded-xl bg-black/45 border border-stone-800 p-3.5 space-y-1 text-xs">
           <div className="font-semibold text-[#f5b726]">Automatic 24/7 Mining &amp; Rewards Rules</div>
-          <div>• Plus 2 (Red Circle): 0.000000002 CRT / sec (Starting tier)</div>
-          <div>• Plus 5 (Green Triangle): 0.000000005 CRT / sec (Automatic after 37 elapsed days)</div>
-          <div>• Plus 10 (Gold Star): 0.000000010 CRT / sec (Immediate upon verified $5 upgrade)</div>
-          <div>• Miner Tap Reward: +0.000000005 CRT per server-validated pickaxe strike</div>
+          <div>• Plus 2 (Red Circle): {TIER_CONFIG.plus2.ratePerSec.toFixed(9)} CRT / sec (Starting tier)</div>
+          <div>• Plus 5 (Green Triangle): {TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT / sec (Automatic after 37 elapsed days)</div>
+          <div>• Plus 10 (Gold Star): {TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT / sec (Immediate upon verified $5 upgrade)</div>
+          <div>• Miner Tap Reward: +5 CRT per server-validated pickaxe strike</div>
           <div>• Daily Reward: +200 CRT (Day 1) up to +600 CRT (Day 7) once per Africa/Lagos day</div>
           <div>• Referral Commission: 5% on qualifying referral earnings</div>
         </div>

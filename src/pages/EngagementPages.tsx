@@ -8,7 +8,6 @@ import {
   Gift,
   Lock,
   ShieldCheck,
-  Sparkles,
   Trophy,
   X,
   Zap,
@@ -18,6 +17,7 @@ import { collection, getDocs, limit, orderBy, query, where } from 'firebase/fire
 import { useCoinsRise } from '../context/CoinsRiseContext';
 import {
   ACHIEVEMENTS_CATALOG,
+  AchievementDefinition,
   DAILY_RESET_TIMEZONE,
   DAILY_REWARD_SCHEDULE,
   getDailyRewardForDay,
@@ -25,6 +25,7 @@ import {
   getVerificationBadgeForCount,
   getYesterdayAfricaLagosDateKey,
   TASKS_CATALOG,
+  TIER_CONFIG,
   VERIFICATION_BADGE_INFO,
   VerificationBadgeTier,
 } from '../shared/constants';
@@ -505,7 +506,6 @@ export const DailyRewardPage: React.FC = () => {
 
             <div className="relative z-10 space-y-1.5">
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/80 border border-emerald-400/50 text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
-                <Sparkles className="w-3.5 h-3.5" />
                 Day {claimCelebration.dayNum} · {claimCelebration.streak}d Streak
               </div>
               <h2 className="font-display text-2xl font-bold text-[#fde68a]">
@@ -540,6 +540,12 @@ export const AchievementsPage: React.FC = () => {
     Record<string, { unlocked: boolean; rewardClaimed?: boolean; unlockedAt?: string; claimedAt?: string }>
   >({});
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [achievementCelebration, setAchievementCelebration] = useState<{
+    id: string;
+    name: string;
+    metal: AchievementDefinition['metal'];
+    rewardCrt: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!firebaseUser?.uid || iamSetupRequired) return;
@@ -604,33 +610,40 @@ export const AchievementsPage: React.FC = () => {
     }
   };
 
-  const handleClaimAchievement = async (achievementId: string, name: string) => {
-    setClaimingId(achievementId);
+  const handleClaimAchievement = async (ach: AchievementDefinition) => {
+    setClaimingId(ach.id);
     try {
       const res = await apiFetch('/api/achievements/claim', {
         method: 'POST',
-        body: JSON.stringify({ achievementId }),
+        body: JSON.stringify({ achievementId: ach.id }),
       });
+      const awarded = Number(res?.rewardCrt ?? ach.rewardCrt);
       setAchStateMap((prev) => ({
         ...prev,
-        [achievementId]: {
-          ...prev[achievementId],
+        [ach.id]: {
+          ...prev[ach.id],
           unlocked: true,
           rewardClaimed: true,
           claimedAt: new Date().toISOString(),
         },
       }));
       playRewardChime(user?.soundEnabled ?? true);
+      setAchievementCelebration({
+        id: ach.id,
+        name: ach.name,
+        metal: ach.metal,
+        rewardCrt: awarded,
+      });
       if (!user?.reducedMotion) {
         confetti({
-          particleCount: 55,
-          spread: 60,
-          origin: { y: 0.6 },
+          particleCount: 65,
+          spread: 68,
+          origin: { y: 0.56 },
           colors: ['#f5b726', '#fde68a', '#22c55e'],
         });
       }
       await refreshSession();
-      notify('success', `${name} reward claimed: +${res.rewardCrt} CRT!`);
+      notify('success', `${ach.name} reward claimed: +${awarded} CRT!`);
     } catch (err: any) {
       notify('error', err?.message || 'Could not claim achievement reward.');
     } finally {
@@ -797,7 +810,7 @@ export const AchievementsPage: React.FC = () => {
                     <button
                       type="button"
                       disabled={claimingId === ach.id || iamSetupRequired}
-                      onClick={() => handleClaimAchievement(ach.id, ach.name)}
+                      onClick={() => handleClaimAchievement(ach)}
                       className="px-3 py-1.5 rounded-lg bg-[#f5b726] hover:bg-[#fbbf24] text-black text-xs font-bold cursor-pointer disabled:opacity-50"
                     >
                       {claimingId === ach.id ? 'Claiming…' : `Claim +${ach.rewardCrt} CRT`}
@@ -817,6 +830,93 @@ export const AchievementsPage: React.FC = () => {
           );
         })}
       </div>
+
+      {/* Glowing Black-and-Gold Achievement Claimed Celebration Modal (only shown after verified server claim) */}
+      {achievementCelebration && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Achievement claimed celebration"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="relative max-w-sm w-full rounded-3xl bg-gradient-to-b from-[#1e1506] via-[#120d05] to-[#090704] border-2 border-[#f5b726]/80 p-6 text-center shadow-[0_0_55px_rgba(245,183,38,0.36)] overflow-hidden animate-celebrate-pop space-y-4">
+            {/* Ambient radial gold spotlight */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-64 h-64 rounded-full bg-[radial-gradient(circle,rgba(245,183,38,0.34)_0%,rgba(245,183,38,0)_70%)]"
+            />
+
+            <button
+              type="button"
+              onClick={() => setAchievementCelebration(null)}
+              aria-label="Close achievement celebration"
+              className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-black/60 border border-stone-700 text-stone-300 hover:text-white flex items-center justify-center cursor-pointer z-20"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            {/* Illuminated Metallic Trophy Pedestal + Unlocked Crest */}
+            <div className="relative h-32 flex items-center justify-center pt-1">
+              {!user?.reducedMotion &&
+                [
+                  { cx: '-46px', cy: '-62px', delay: '0s' },
+                  { cx: '46px', cy: '-64px', delay: '0.32s' },
+                  { cx: '-20px', cy: '-80px', delay: '0.58s' },
+                  { cx: '22px', cy: '-78px', delay: '0.84s' },
+                ].map((c, idx) => (
+                  <span
+                    key={idx}
+                    style={
+                      {
+                        '--cx': c.cx,
+                        '--cy': c.cy,
+                        animationDelay: c.delay,
+                      } as React.CSSProperties
+                    }
+                    className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-gradient-to-br from-[#fef9c3] via-[#f5b726] to-[#92400e] border border-[#fde68a] shadow-[0_0_12px_rgba(245,183,38,0.9)] animate-celebrate-coin"
+                  />
+                ))}
+
+              <div className="relative z-10 flex flex-col items-center">
+                <div className="w-24 h-24 rounded-full bg-gradient-to-b from-[#2b1f09] to-[#0d0904] border-2 border-[#f5b726]/70 shadow-[0_0_32px_rgba(245,183,38,0.4)] flex items-center justify-center">
+                  <MetallicBadge3D
+                    metal={achievementCelebration.metal}
+                    unlocked
+                    achievementId={achievementCelebration.id}
+                  />
+                </div>
+                <div className="-mt-3 px-2.5 py-0.5 rounded-md bg-gradient-to-r from-[#b45309] via-[#f5b726] to-[#b45309] text-black text-[10px] font-extrabold uppercase tracking-wider border border-[#fef08a]/70 shadow-md inline-flex items-center gap-1">
+                  <Trophy className="w-3 h-3" />
+                  <span>{achievementCelebration.metal} Tier</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="relative z-10 space-y-1.5">
+              <h2 className="font-display text-2xl font-bold text-[#fde68a]">
+                Achievement Claimed!
+              </h2>
+              <div className="text-sm font-bold text-white">
+                {achievementCelebration.name}
+              </div>
+              <div className="font-mono-tabular text-4xl font-extrabold text-white drop-shadow-[0_2px_12px_rgba(245,183,38,0.45)] pt-0.5">
+                +{achievementCelebration.rewardCrt} <span className="text-[#f5b726]">CRT</span>
+              </div>
+              <p className="text-xs text-emerald-300 font-semibold">
+                Added to your balance
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setAchievementCelebration(null)}
+              className="relative z-10 w-full py-3 rounded-xl bg-gradient-to-r from-[#f5b726] to-[#fde68a] text-black font-extrabold text-sm hover:brightness-110 cursor-pointer shadow-[0_6px_20px_rgba(245,183,38,0.35)]"
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -967,7 +1067,7 @@ export const MiningBoostPage: React.FC = () => {
   const boosts = [
     {
       name: 'Plus 5 Automatic Tier Boost',
-      effect: '2.5× mining rate (0.000000005 CRT/sec)',
+      effect: `2.67× starter rate (${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec)`,
       duration: 'Permanent after 37 days',
       eligibility: 'All miners automatically at Day 37',
       status: activeTier === 'plus5' || activeTier === 'plus10' ? 'Unlocked' : 'Auto-Pending (37 Days)',
@@ -976,7 +1076,7 @@ export const MiningBoostPage: React.FC = () => {
     },
     {
       name: 'Plus 10 Permanent Tier Upgrade',
-      effect: '5× starter mining rate (0.000000010 CRT/sec)',
+      effect: `5× starter mining rate (${TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT/sec)`,
       duration: 'Permanent immediately after verified $5 payment',
       eligibility: 'Available for Plus 2 & Plus 5 miners ($5 USD)',
       status: activeTier === 'plus10' ? 'Active' : 'Available via Upgrade',

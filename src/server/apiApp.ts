@@ -37,7 +37,7 @@ export const FIREBASE_PROJECT_ID =
   process.env.FIREBASE_PROJECT_ID?.trim() || 'coins-rise';
 export const STORAGE_BUCKET =
   process.env.FIREBASE_STORAGE_BUCKET?.trim() || 'coins-rise.firebasestorage.app';
-const MIN_AUTO_MINING_QUALIFY_CRT = 0.000000010; // >= 5 seconds active Plus 2 mining
+const MIN_AUTO_MINING_QUALIFY_CRT = 0.000000015; // >= 5 seconds active Plus 2 mining
 
 let firebaseCredentialMode: 'service-account' | 'adc' | 'error' = 'adc';
 let firebaseCredentialNotice = '';
@@ -701,6 +701,8 @@ export function createApiApp(): Express {
     const nowIso = now.toISOString();
     const todayKey = getAfricaLagosDateKey(now);
     const requestedRefCode = sanitizeText(req.body?.referralCode, 24).toUpperCase();
+    const rawDeviceId = sanitizeText(req.body?.deviceId, 80);
+    const deviceId = /^[a-zA-Z0-9_-]{8,80}$/.test(rawDeviceId) ? rawDeviceId : '';
 
     try {
       const configRef = adminDb.doc('config/platform');
@@ -801,6 +803,8 @@ export function createApiApp(): Express {
             reducedMotion: false,
             notificationsEnabled: true,
             role: isAdminCaller ? 'admin' : 'user',
+            deviceId,
+            lastDeviceSeenAt: nowIso,
             createdAt: nowIso,
             updatedAt: FieldValue.serverTimestamp(),
           };
@@ -894,6 +898,8 @@ export function createApiApp(): Express {
           miningActions: nextMiningActions,
           isAnonymous: req.user!.firebase?.sign_in_provider === 'anonymous',
           linkedEmail: req.user!.email || data.linkedEmail || '',
+          ...(deviceId && !data.deviceId ? { deviceId } : {}),
+          lastDeviceSeenAt: nowIso,
           updatedAt: FieldValue.serverTimestamp(),
         };
 
@@ -903,7 +909,7 @@ export function createApiApp(): Express {
           tx.set(notifRef, {
             userId: uid,
             title: 'Plus 5 Tier Unlocked!',
-            body: '37 days completed — your automatic mining rate increased to 0.000000005 CRT/sec.',
+            body: `37 days completed — your automatic mining rate increased to ${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec.`,
             read: false,
             createdAt: nowIso,
           });
@@ -916,7 +922,7 @@ export function createApiApp(): Express {
             timestamp: nowIso,
             sourceId: `plus5_37d_${uid}`,
             status: 'approved',
-            description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+            description: `Automatic 37-day progression: Plus 2 -> Plus 5 (${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec)`,
             previousBalance: nextBalance,
             newBalance: nextBalance,
             balanceAfter: nextBalance,
@@ -1045,7 +1051,7 @@ export function createApiApp(): Express {
           tx.set(adminDb.collection(`users/${uid}/notifications`).doc(), {
             userId: uid,
             title: 'Plus 5 Tier Unlocked!',
-            body: '37 days completed — your automatic mining rate increased to 0.000000005 CRT/sec.',
+            body: `37 days completed — your automatic mining rate increased to ${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec.`,
             read: false,
             createdAt: nowIso,
           });
@@ -1058,7 +1064,7 @@ export function createApiApp(): Express {
             timestamp: nowIso,
             sourceId: `plus5_37d_${uid}`,
             status: 'approved',
-            description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+            description: `Automatic 37-day progression: Plus 2 -> Plus 5 (${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec)`,
             previousBalance: nextBalance,
             newBalance: nextBalance,
             balanceAfter: nextBalance,
@@ -1196,7 +1202,7 @@ export function createApiApp(): Express {
             timestamp: nowIso,
             sourceId: `plus5_37d_${uid}`,
             status: 'approved',
-            description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+            description: `Automatic 37-day progression: Plus 2 -> Plus 5 (${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec)`,
             previousBalance: settledBalance,
             newBalance: settledBalance,
             balanceAfter: settledBalance,
@@ -1249,7 +1255,7 @@ export function createApiApp(): Express {
           timestamp: nowIso,
           sourceId: clientRequestId,
           status: 'approved',
-          description: `Mining strike #${newDailyTapCount} today (Lifetime #${newTapCount}) (+0.000000005 CRT)`,
+          description: `Mining strike #${newDailyTapCount} today (Lifetime #${newTapCount}) (+5 CRT)`,
           previousBalance: settledBalance,
           newBalance: nextBalance,
           balanceAfter: nextBalance,
@@ -2048,7 +2054,7 @@ export function createApiApp(): Express {
     }
   });
 
-  // 9. Community Emoji Reaction
+  // 9. Community Emoji Reaction (strictly ONE reaction per user per message)
   app.post('/api/community/react', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
     const messageId = sanitizeText(req.body?.messageId, 128);
@@ -2058,28 +2064,47 @@ export function createApiApp(): Express {
       return res.status(400).json({ error: 'INVALID_REACTION', message: 'Unsupported reaction.' });
     }
     try {
-      const updated = await adminDb.runTransaction(async (tx) => {
+      const outcome = await adminDb.runTransaction(async (tx) => {
         const msgRef = adminDb.doc(`communityMessages/${messageId}`);
         const snap = await tx.get(msgRef);
         if (!snap.exists) throw new Error('MESSAGE_NOT_FOUND');
         const data = snap.data()!;
-        const reactions = { ...(data.reactions || {}) } as Record<string, string[]>;
-        const current = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
-        if (current.includes(uid)) {
-          reactions[emoji] = current.filter((u) => u !== uid);
-        } else {
-          reactions[emoji] = [...current, uid];
+        const rawReactions = (data.reactions || {}) as Record<string, unknown>;
+        const cleaned: Record<string, string[]> = {};
+
+        for (const key of allowedEmojis) {
+          const list = Array.isArray(rawReactions[key]) ? (rawReactions[key] as unknown[]) : [];
+          cleaned[key] = Array.from(
+            new Set(list.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0))
+          );
         }
-        tx.update(msgRef, { reactions });
-        return reactions;
+
+        const wasAlreadySelected = cleaned[emoji].includes(uid);
+        for (const key of allowedEmojis) {
+          cleaned[key] = cleaned[key].filter((u) => u !== uid);
+        }
+
+        if (!wasAlreadySelected) {
+          cleaned[emoji] = [...cleaned[emoji], uid];
+        }
+
+        tx.update(msgRef, { reactions: cleaned });
+        return {
+          reactions: cleaned,
+          myReaction: wasAlreadySelected ? null : emoji,
+        };
       });
-      return res.json({ messageId, reactions: updated });
+      return res.json({ messageId, reactions: outcome.reactions, myReaction: outcome.myReaction });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MESSAGE_NOT_FOUND') {
+        return res.status(404).json({ error: 'MESSAGE_NOT_FOUND', message: 'Message not found.' });
+      }
       return handleFirestoreAdminError(err, res);
     }
   });
 
-  // 10. Community Report
+  // 10. Community Report (sends to moderation review queue without deleting/hiding message)
   app.post('/api/community/report', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
     const messageId = sanitizeText(req.body?.messageId, 128);
@@ -2089,18 +2114,46 @@ export function createApiApp(): Express {
     }
     try {
       const nowIso = new Date().toISOString();
-      await adminDb.collection('communityReports').add({
-        reporterUid: uid,
-        messageId,
-        reason,
-        status: 'open',
-        createdAt: nowIso,
+      const reportDocId = `rep_${sanitizeDocIdSegment(uid, 40)}_${sanitizeDocIdSegment(messageId, 60)}`;
+      await adminDb.runTransaction(async (tx) => {
+        const msgRef = adminDb.doc(`communityMessages/${messageId}`);
+        const reportRef = adminDb.doc(`communityReports/${reportDocId}`);
+        const [msgSnap, reportSnap] = await Promise.all([tx.get(msgRef), tx.get(reportRef)]);
+        if (!msgSnap.exists) throw new Error('MESSAGE_NOT_FOUND');
+        if (reportSnap.exists) throw new Error('ALREADY_REPORTED');
+        const msgData = msgSnap.data()!;
+        if (msgData.authorUid === uid) throw new Error('CANNOT_REPORT_OWN');
+
+        tx.set(reportRef, {
+          reporterUid: uid,
+          messageId,
+          targetAuthorUid: msgData.authorUid || '',
+          reason,
+          status: 'open',
+          createdAt: nowIso,
+        });
+        tx.update(msgRef, {
+          reportCount: (Number(msgData.reportCount) || 0) + 1,
+        });
       });
-      await adminDb.doc(`communityMessages/${messageId}`).update({
-        reportCount: FieldValue.increment(1),
-      });
-      return res.json({ reported: true });
+      return res.json({ reported: true, messageId });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MESSAGE_NOT_FOUND') {
+        return res.status(404).json({ error: 'MESSAGE_NOT_FOUND', message: 'Message not found.' });
+      }
+      if (msg === 'ALREADY_REPORTED') {
+        return res.status(409).json({
+          error: 'ALREADY_REPORTED',
+          message: 'You have already reported this message for moderator review.',
+        });
+      }
+      if (msg === 'CANNOT_REPORT_OWN') {
+        return res.status(400).json({
+          error: 'CANNOT_REPORT_OWN',
+          message: 'You cannot report your own message.',
+        });
+      }
       return handleFirestoreAdminError(err, res);
     }
   });
@@ -2323,7 +2376,7 @@ export function createApiApp(): Express {
         },
       });
 
-      if (resp.status === 401 || resp.status === 403) {
+      if (resp.status === 401 || resp.status === 403 || resp.status === 400) {
         const proUrl = `https://pro-api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
           ids
         )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
@@ -2336,12 +2389,28 @@ export function createApiApp(): Express {
       }
 
       if (!resp.ok) {
+        resp = await fetch(url, {
+          headers: { accept: 'application/json' },
+        });
+      }
+
+      if (!resp.ok) {
+        if (marketCache?.assets?.length) {
+          return res.json({
+            configured: true,
+            setupRequired: false,
+            cached: true,
+            stale: true,
+            updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+            assets: marketCache.assets,
+          });
+        }
         return res.status(502).json({
           configured: true,
           setupRequired: false,
           error: 'COINGECKO_UPSTREAM_ERROR',
           message: `CoinGecko API returned HTTP ${resp.status}. Check your API plan or rate limits.`,
-          assets: marketCache?.assets || [],
+          assets: [],
         });
       }
 
@@ -2355,12 +2424,22 @@ export function createApiApp(): Express {
         assets,
       });
     } catch (err) {
+      if (marketCache?.assets?.length) {
+        return res.json({
+          configured: true,
+          setupRequired: false,
+          cached: true,
+          stale: true,
+          updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+          assets: marketCache.assets,
+        });
+      }
       return res.status(502).json({
         configured: true,
         setupRequired: false,
         error: 'COINGECKO_FETCH_FAILED',
         message: err instanceof Error ? err.message : 'Unable to reach CoinGecko.',
-        assets: marketCache?.assets || [],
+        assets: [],
       });
     }
   });
@@ -2529,7 +2608,7 @@ export function createApiApp(): Express {
           timestamp: nowIso,
           sourceId: providerRef,
           status: 'approved',
-          description: 'Verified $5 Plus 10 upgrade payment activated (0.000000010 CRT/sec)',
+          description: `Verified $5 Plus 10 upgrade payment activated (${TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT/sec)`,
           previousBalance: nextBalance,
           newBalance: nextBalance,
           balanceAfter: nextBalance,
@@ -3382,6 +3461,13 @@ export function createApiApp(): Express {
     } catch (err) {
       return handleFirestoreAdminError(err, res);
     }
+  });
+
+  app.use('/api', (req: Request, res: Response) => {
+    return res.status(404).json({
+      error: 'NOT_FOUND',
+      message: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
   });
 
   return app;

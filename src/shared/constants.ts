@@ -45,8 +45,8 @@ export const TIER_CONFIG: Record<
   plus2: {
     id: 'plus2',
     label: 'Plus 2',
-    ratePerSec: 0.000000002,
-    rateText: '0.000000002 / sec',
+    ratePerSec: 0.000000003,
+    rateText: '0.000000003 / sec',
     colorHex: '#ef4444',
     activationText: 'Starting tier',
     symbol: 'circle',
@@ -55,8 +55,8 @@ export const TIER_CONFIG: Record<
   plus5: {
     id: 'plus5',
     label: 'Plus 5',
-    ratePerSec: 0.000000005,
-    rateText: '0.000000005 / sec',
+    ratePerSec: 0.000000008,
+    rateText: '0.000000008 / sec',
     colorHex: '#22c55e',
     activationText: 'After 37 Days',
     symbol: 'triangle',
@@ -65,8 +65,8 @@ export const TIER_CONFIG: Record<
   plus10: {
     id: 'plus10',
     label: 'Plus 10',
-    ratePerSec: 0.000000010,
-    rateText: '0.000000010 / sec',
+    ratePerSec: 0.000000015,
+    rateText: '0.000000015 / sec',
     colorHex: '#f5b726',
     activationText: '$5 Upgrade',
     symbol: 'star',
@@ -76,8 +76,8 @@ export const TIER_CONFIG: Record<
 
 export const PLUS_5_THRESHOLD_DAYS = 37;
 export const PLUS_5_THRESHOLD_MS = PLUS_5_THRESHOLD_DAYS * 24 * 60 * 60 * 1000;
-export const TAP_REWARD_CRT = 0.000000005;
-export const TAP_REWARD_UNITS = 5_000n;
+export const TAP_REWARD_CRT = 5;
+export const TAP_REWARD_UNITS = 5_000_000_000_000n;
 export const TAP_COOLDOWN_MS = 1200;
 export const DAILY_TAP_LIMIT = 80;
 export const REFERRAL_COMMISSION_RATE = 0.05;
@@ -134,7 +134,7 @@ export function getConfiguredApiBaseUrl(): string {
       typeof import.meta !== 'undefined' && (import.meta as any).env
         ? String((import.meta as any).env.VITE_API_BASE_URL || '')
         : '';
-    return raw.trim().replace(/\/+$/, '');
+    return raw.trim().replace(/\/+$/, '').replace(/\/api$/i, '');
   } catch {
     return '';
   }
@@ -186,9 +186,9 @@ export const CRT_UNIT_SCALE = 1_000_000_000_000n;
 export const CRT_UNIT_SCALE_NUM = 1_000_000_000_000;
 
 export const TIER_UNITS_PER_SEC: Record<MiningTier, bigint> = {
-  plus2: 2_000n,  // 0.000000002 CRT/s
-  plus5: 5_000n,  // 0.000000005 CRT/s
-  plus10: 10_000n, // 0.000000010 CRT/s
+  plus2: 3_000n,  // 0.000000003 CRT/s
+  plus5: 8_000n,  // 0.000000008 CRT/s
+  plus10: 15_000n, // 0.000000015 CRT/s
 };
 
 export function toScaledUnits(crt: number): bigint {
@@ -478,7 +478,7 @@ export const ACHIEVEMENTS_CATALOG: AchievementDefinition[] = [
   {
     id: 'journey_miner',
     name: 'Journey Miner',
-    description: 'First successful valid mining tap (+0.000000005 CRT).',
+    description: 'First successful valid mining tap (+5 CRT).',
     metal: 'bronze',
     target: 1,
     rewardCrt: 25,
@@ -601,7 +601,7 @@ export const TASKS_CATALOG: TaskDefinition[] = [
   {
     id: 'first_10_taps',
     title: 'Strike the Gold Vein 10 Times',
-    description: 'Trigger 10 server-validated mining rewards (+0.000000005 CRT each).',
+    description: 'Trigger 10 server-validated mining rewards (+5 CRT each).',
     eligibility: 'Cooldown-verified taps only',
     target: 10,
     metric: 'tapCount',

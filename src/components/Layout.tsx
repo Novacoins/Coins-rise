@@ -126,6 +126,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     offline,
     loading,
     iamSetupRequired,
+    connectionError,
     refreshSession,
     notifications,
     unreadNotificationsCount,
@@ -469,7 +470,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <div className="bg-[#161108] border-b border-amber-500/35 px-4 py-2.5 text-xs text-amber-100">
             <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <span>
-                Connecting to the Coins Rise server… If the free backend was asleep, wake-up takes up to 50 seconds.
+                {connectionError
+                  ? connectionError
+                  : 'Connecting to the Coins Rise server… If the free backend was asleep, wake-up takes up to 50 seconds.'}
               </span>
               <button
                 type="button"

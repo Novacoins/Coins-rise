@@ -1,5 +1,11 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, signInAnonymously, User } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  setPersistence,
+  signInAnonymously,
+  User,
+} from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
@@ -19,6 +25,32 @@ const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
+
+const persistencePromise =
+  typeof window !== 'undefined'
+    ? setPersistence(auth, browserLocalPersistence).catch(() => {})
+    : Promise.resolve();
+
+const BROWSER_DEVICE_ID_KEY = 'coinsrise_browser_device_id';
+
+export function getOrCreateBrowserDeviceId(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const existing = (localStorage.getItem(BROWSER_DEVICE_ID_KEY) || '').trim();
+    if (/^crd_[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const randomPart =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    const nextId = `crd_${randomPart.slice(0, 32)}`;
+    localStorage.setItem(BROWSER_DEVICE_ID_KEY, nextId);
+    return nextId;
+  } catch {
+    return '';
+  }
+}
 
 // Initialize Firebase App Check where supported if a site key is configured
 const appCheckKey =
@@ -103,8 +135,20 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; message?
   }
 }
 
+let pendingAnonAuth: Promise<User> | null = null;
+
 export async function ensureAnonymousSession(): Promise<User> {
+  await persistencePromise;
+  if (typeof (auth as any).authStateReady === 'function') {
+    await (auth as any).authStateReady();
+  }
   if (auth.currentUser) return auth.currentUser;
-  const cred = await signInAnonymously(auth);
-  return cred.user;
+  if (!pendingAnonAuth) {
+    pendingAnonAuth = signInAnonymously(auth)
+      .then((cred) => cred.user)
+      .finally(() => {
+        pendingAnonAuth = null;
+      });
+  }
+  return pendingAnonAuth;
 }

@@ -20,10 +20,10 @@ export const api = onRequest(
 
 const PLUS_5_THRESHOLD_DAYS = 37;
 const PLUS_5_THRESHOLD_MS = PLUS_5_THRESHOLD_DAYS * 24 * 60 * 60 * 1000;
-const RATE_PLUS_2 = 0.000000002;
-const RATE_PLUS_5 = 0.000000005;
-const RATE_PLUS_10 = 0.000000010;
-const TAP_REWARD_CRT = 0.000000005;
+const RATE_PLUS_2 = 0.000000003;
+const RATE_PLUS_5 = 0.000000008;
+const RATE_PLUS_10 = 0.000000015;
+const TAP_REWARD_CRT = 5;
 const TAP_COOLDOWN_MS = 1200;
 const DAILY_TAP_LIMIT = 80;
 const REFERRAL_COMMISSION_RATE = 0.05;
@@ -31,9 +31,9 @@ const DAILY_RESET_TIMEZONE = 'Africa/Lagos';
 
 const CRT_UNIT_SCALE_NUM = 1_000_000_000_000;
 const TIER_UNITS_PER_SEC = {
-  plus2: 2_000n,
-  plus5: 5_000n,
-  plus10: 10_000n,
+  plus2: 3_000n,
+  plus5: 8_000n,
+  plus10: 15_000n,
 } as const;
 
 const CRT_UNIT_SCALE = 1_000_000_000_000n;
@@ -294,7 +294,7 @@ export const settleAutomaticMining = onCall(async (request) => {
         timestamp: nowIso,
         sourceId: `plus5_37d_${uid}`,
         status: 'approved',
-        description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+        description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000008 CRT/sec)',
         previousBalance: nextBalance,
         newBalance: nextBalance,
         balanceAfter: nextBalance,
@@ -397,7 +397,7 @@ export const claimMiningTap = onCall(async (request) => {
         timestamp: nowIso,
         sourceId: `plus5_37d_${uid}`,
         status: 'approved',
-        description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+        description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000008 CRT/sec)',
         previousBalance: settledBal,
         newBalance: settledBal,
         balanceAfter: settledBal,
@@ -427,7 +427,7 @@ export const claimMiningTap = onCall(async (request) => {
       timestamp: nowIso,
       sourceId: requestId,
       status: 'approved',
-      description: `Mining strike #${nextDailyTapCount} today (Lifetime #${nextTapCount}) (+0.000000005 CRT)`,
+      description: `Mining strike #${nextDailyTapCount} today (Lifetime #${nextTapCount}) (+5 CRT)`,
       previousBalance: settledBal,
       newBalance: nextBalance,
       balanceAfter: nextBalance,
@@ -513,7 +513,7 @@ export const verifyPlus10PaymentWebhook = onRequest(async (req, res) => {
       timestamp: nowIso,
       sourceId: providerRef,
       status: 'approved',
-      description: 'Verified $5 Plus 10 upgrade payment activated (0.000000010 CRT/sec)',
+      description: 'Verified $5 Plus 10 upgrade payment activated (0.000000015 CRT/sec)',
       previousBalance: nextBalance,
       newBalance: nextBalance,
       balanceAfter: nextBalance,
@@ -629,7 +629,7 @@ export const dailyPlus5ThresholdSweep = onSchedule('every 60 minutes', async () 
       timestamp: nowIso,
       sourceId: `plus5_37d_${docSnap.id}`,
       status: 'approved',
-      description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000005 CRT/sec)',
+      description: 'Automatic 37-day progression: Plus 2 -> Plus 5 (0.000000008 CRT/sec)',
       previousBalance: bal,
       newBalance: bal,
       balanceAfter: bal,

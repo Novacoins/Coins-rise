@@ -928,9 +928,9 @@ export const HomePage: React.FC = () => {
                 (<span className="font-mono-tabular">{activeTierCfg.rateText}</span>)
               </div>
               <div className="text-xs text-stone-400">
-                Manual Tap Strike (+5):{' '}
+                Manual Tap Strike:{' '}
                 <span className="font-mono-tabular text-[#fde68a] font-semibold">
-                  +0.000000005 CRT / tap
+                  +5 CRT / tap
                 </span>
               </div>
               <div className="text-xs text-stone-400">

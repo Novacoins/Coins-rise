@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Ban,
   BarChart2,
   Calendar,
   Check,
@@ -24,13 +23,10 @@ import {
 } from 'lucide-react';
 import {
   collection,
-  doc,
   limit,
   onSnapshot,
   orderBy,
   query,
-  serverTimestamp,
-  setDoc,
   where,
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
@@ -362,6 +358,41 @@ async function compressImageToDataUrl(file: File, maxBytes = 140_000): Promise<s
   });
 }
 
+type CommunitySortMode = 'latest' | 'oldest' | 'most_reactions' | 'most_replies' | 'most_active';
+
+const COMMUNITY_SORT_OPTIONS: Array<{
+  id: CommunitySortMode;
+  label: string;
+  description: string;
+}> = [
+  { id: 'latest', label: 'Latest', description: 'Newest messages first' },
+  { id: 'oldest', label: 'Oldest', description: 'Oldest messages first' },
+  { id: 'most_reactions', label: 'Most Reactions', description: 'Highest total reactions' },
+  { id: 'most_replies', label: 'Most Replies', description: 'Most thread replies' },
+  { id: 'most_active', label: 'Most Active', description: 'Most recent reply or edit' },
+];
+
+const COMMUNITY_REACTIONS = ['🔥', '⛏️', '🪙', '👍', '🚀'] as const;
+
+const REPORT_REASONS = [
+  'Abuse, harassment, or offensive content',
+  'Scam, phishing link, or wallet solicitation',
+  'Spam or repetitive promotional messages',
+  'Impersonation or other rule violation',
+] as const;
+
+function countMessageReactions(msg: any): number {
+  const reactions = msg?.reactions;
+  if (!reactions || typeof reactions !== 'object') return 0;
+  let total = 0;
+  for (const emoji of COMMUNITY_REACTIONS) {
+    const arr = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
+    const uniq = new Set(arr.filter((u: unknown) => typeof u === 'string' && u.length > 0));
+    total += uniq.size;
+  }
+  return total;
+}
+
 export const CommunityPage: React.FC = () => {
   const {
     user,
@@ -369,18 +400,19 @@ export const CommunityPage: React.FC = () => {
     isAdmin,
     apiFetch,
     notify,
-    integrations,
     refreshSession,
     navigate,
     iamSetupRequired,
     lagosTodayKey,
   } = useCoinsRise();
   const [messages, setMessages] = useState<any[]>([]);
-  const [blockedIds, setBlockedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [syncChannel, setSyncChannel] = useState<'connecting' | 'firestore' | 'sse' | 'paused'>('connecting');
   const [msgLimit, setMsgLimit] = useState(50);
   const [hasMore, setHasMore] = useState(false);
+  const [sortMode, setSortMode] = useState<CommunitySortMode>('latest');
+  const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
+  const [reactingIds, setReactingIds] = useState<Record<string, boolean>>({});
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState<{ id: string; authorName: string } | null>(null);
   const [collapsedThreads, setCollapsedThreads] = useState<Record<string, boolean>>({});
@@ -395,6 +427,13 @@ export const CommunityPage: React.FC = () => {
   const [posting, setPosting] = useState(false);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const [pendingNewCount, setPendingNewCount] = useState(0);
+  const [confirmReportTarget, setConfirmReportTarget] = useState<{
+    id: string;
+    authorName: string;
+    preview: string;
+  } | null>(null);
+  const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
+  const [submittingReport, setSubmittingReport] = useState(false);
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<{
     id: string;
     authorName: string;
@@ -404,34 +443,42 @@ export const CommunityPage: React.FC = () => {
   const [deletingMessage, setDeletingMessage] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const isNearBottomRef = useRef(true);
+  const sortMenuRef = useRef<HTMLDivElement>(null);
+  const isNearLatestEdgeRef = useRef(true);
   const hasInitialScrolledRef = useRef(false);
-  const prevLatestMsgIdRef = useRef<string | null>(null);
+  const prevNewestIdRef = useRef<string | null>(null);
   const loadingOlderRef = useRef(false);
   const prevScrollHeightRef = useRef(0);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-    isNearBottomRef.current = true;
-    setShowJumpLatest(false);
-    setPendingNewCount(0);
-  }, []);
+  const scrollToLatestEdge = useCallback(
+    (behavior: ScrollBehavior = 'smooth') => {
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      const targetTop = sortMode === 'oldest' ? el.scrollHeight : 0;
+      el.scrollTo({ top: targetTop, behavior });
+      isNearLatestEdgeRef.current = true;
+      setShowJumpLatest(false);
+      setPendingNewCount(0);
+    },
+    [sortMode]
+  );
 
   const handleChatScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom <= 120;
-    isNearBottomRef.current = nearBottom;
-    if (nearBottom) {
+    const distanceFromEdge =
+      sortMode === 'oldest'
+        ? el.scrollHeight - el.scrollTop - el.clientHeight
+        : el.scrollTop;
+    const nearEdge = distanceFromEdge <= 120;
+    isNearLatestEdgeRef.current = nearEdge;
+    if (nearEdge) {
       setShowJumpLatest(false);
       setPendingNewCount(0);
-    } else {
+    } else if (sortMode === 'oldest' || sortMode === 'latest') {
       setShowJumpLatest(true);
     }
-  }, []);
+  }, [sortMode]);
 
   const loadFeedFallback = useCallback(
     async (limitCount: number) => {
@@ -552,26 +599,31 @@ export const CommunityPage: React.FC = () => {
       }
     );
 
-    const blockedQ = query(
-      collection(db, `users/${firebaseUser.uid}/blockedUsers`),
-      where('userId', '==', firebaseUser.uid)
-    );
-    const unsubBlocked = onSnapshot(
-      blockedQ,
-      (snap) => {
-        setBlockedIds(new Set(snap.docs.map((d) => d.id)));
-      },
-      () => {}
-    );
-
     return () => {
       cancelled = true;
       unsubMsgs();
-      unsubBlocked();
       if (sseController) sseController.abort();
       if (sseReconnectTimer !== null) window.clearTimeout(sseReconnectTimer);
     };
   }, [firebaseUser, iamSetupRequired, msgLimit, loadFeedFallback]);
+
+  useEffect(() => {
+    if (!sortDropdownOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setSortDropdownOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSortDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sortDropdownOpen]);
 
   const handleImagePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -736,7 +788,7 @@ export const CommunityPage: React.FC = () => {
         if (syncChannel !== 'firestore') {
           await loadFeedFallback(msgLimit);
         }
-        window.setTimeout(() => scrollToBottom('smooth'), 80);
+        window.setTimeout(() => scrollToLatestEdge('smooth'), 80);
       }
       await refreshSession();
     } catch (err: any) {
@@ -803,6 +855,8 @@ export const CommunityPage: React.FC = () => {
   };
 
   const handleReact = async (messageId: string, emoji: string) => {
+    if (reactingIds[messageId]) return;
+    setReactingIds((prev) => ({ ...prev, [messageId]: true }));
     try {
       const res = await apiFetch('/api/community/react', {
         method: 'POST',
@@ -813,18 +867,28 @@ export const CommunityPage: React.FC = () => {
       );
     } catch (err: any) {
       notify('error', err?.message || 'Reaction failed.');
+    } finally {
+      setReactingIds((prev) => ({ ...prev, [messageId]: false }));
     }
   };
 
-  const handleReport = async (messageId: string) => {
+  const handleConfirmReport = async () => {
+    if (!confirmReportTarget || submittingReport) return;
+    setSubmittingReport(true);
     try {
       await apiFetch('/api/community/report', {
         method: 'POST',
-        body: JSON.stringify({ messageId, reason: 'Abuse, spam, or policy violation' }),
+        body: JSON.stringify({
+          messageId: confirmReportTarget.id,
+          reason: reportReason,
+        }),
       });
-      notify('info', 'Message reported to moderation queue.');
+      setConfirmReportTarget(null);
+      notify('info', 'Report sent to moderation review queue.');
     } catch (err: any) {
       notify('error', err?.message || 'Could not submit report.');
+    } finally {
+      setSubmittingReport(false);
     }
   };
 
@@ -843,46 +907,9 @@ export const CommunityPage: React.FC = () => {
     }
   };
 
-  const handleBlock = async (blockedUid: string) => {
-    if (!firebaseUser?.uid || blockedUid === firebaseUser.uid) return;
-    try {
-      await setDoc(doc(db, `users/${firebaseUser.uid}/blockedUsers/${blockedUid}`), {
-        userId: firebaseUser.uid,
-        blockedUid,
-        createdAt: serverTimestamp(),
-      });
-      setBlockedIds((prev) => new Set([...prev, blockedUid]));
-      notify('info', 'User blocked from your Community feed.');
-    } catch {
-      try {
-        await apiFetch('/api/user/block', {
-          method: 'POST',
-          body: JSON.stringify({ blockedUid }),
-        });
-        setBlockedIds((prev) => new Set([...prev, blockedUid]));
-        notify('info', 'User blocked from your Community feed.');
-      } catch (err: any) {
-        notify('error', err?.message || 'Could not block user.');
-      }
-    }
-  };
-
-  const visibleMessages = useMemo(
-    () => messages.filter((m) => !blockedIds.has(m.authorUid)),
-    [messages, blockedIds]
-  );
-
-  // Chronological order: oldest visible at top, newest at bottom right above the composer
-  const chronologicalTopLevel = useMemo(() => {
-    return visibleMessages
-      .filter((m) => !m.parentId)
-      .slice()
-      .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
-  }, [visibleMessages]);
-
   const repliesByParent = useMemo(() => {
     const map: Record<string, any[]> = {};
-    visibleMessages
+    messages
       .filter((m) => m.parentId)
       .forEach((m) => {
         map[m.parentId] = map[m.parentId] || [];
@@ -892,44 +919,92 @@ export const CommunityPage: React.FC = () => {
       arr.sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''))
     );
     return map;
-  }, [visibleMessages]);
+  }, [messages]);
+
+  const sortedTopLevel = useMemo(() => {
+    const top = messages.filter((m) => !m.parentId).slice();
+    const getCreatedMs = (m: any) => Date.parse(m?.createdAt || '') || 0;
+    const getActivityMs = (m: any) => {
+      let maxTs = Math.max(getCreatedMs(m), Date.parse(m?.editedAt || '') || 0);
+      const reps = repliesByParent[m.id] || [];
+      for (const r of reps) {
+        maxTs = Math.max(maxTs, Date.parse(r?.createdAt || '') || 0, Date.parse(r?.editedAt || '') || 0);
+      }
+      return maxTs;
+    };
+
+    return top.sort((a, b) => {
+      if (sortMode === 'oldest') {
+        return getCreatedMs(a) - getCreatedMs(b);
+      }
+      if (sortMode === 'most_reactions') {
+        const diff = countMessageReactions(b) - countMessageReactions(a);
+        return diff !== 0 ? diff : getCreatedMs(b) - getCreatedMs(a);
+      }
+      if (sortMode === 'most_replies') {
+        const diff = (repliesByParent[b.id]?.length || 0) - (repliesByParent[a.id]?.length || 0);
+        return diff !== 0 ? diff : getCreatedMs(b) - getCreatedMs(a);
+      }
+      if (sortMode === 'most_active') {
+        const diff = getActivityMs(b) - getActivityMs(a);
+        return diff !== 0 ? diff : getCreatedMs(b) - getCreatedMs(a);
+      }
+      // Default: 'latest' (newest messages first)
+      return getCreatedMs(b) - getCreatedMs(a);
+    });
+  }, [messages, repliesByParent, sortMode]);
+
+  const newestTopLevelMsg = useMemo(() => {
+    let newest: any = null;
+    let newestMs = -1;
+    for (const m of messages) {
+      if (m.parentId) continue;
+      const ms = Date.parse(m.createdAt || '') || 0;
+      if (ms > newestMs) {
+        newestMs = ms;
+        newest = m;
+      }
+    }
+    return newest;
+  }, [messages]);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el || loading) return;
 
     if (loadingOlderRef.current) {
-      const addedHeight = el.scrollHeight - prevScrollHeightRef.current;
-      el.scrollTop = Math.max(0, addedHeight);
+      if (sortMode === 'oldest') {
+        const addedHeight = el.scrollHeight - prevScrollHeightRef.current;
+        el.scrollTop = Math.max(0, addedHeight);
+      }
       loadingOlderRef.current = false;
       return;
     }
 
-    const latestMsg = chronologicalTopLevel[chronologicalTopLevel.length - 1];
-    const latestId = latestMsg?.id || null;
+    const newestId = newestTopLevelMsg?.id || null;
 
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
-      prevLatestMsgIdRef.current = latestId;
-      el.scrollTop = el.scrollHeight;
-      isNearBottomRef.current = true;
+      prevNewestIdRef.current = newestId;
+      el.scrollTop = sortMode === 'oldest' ? el.scrollHeight : 0;
+      isNearLatestEdgeRef.current = true;
       setShowJumpLatest(false);
       return;
     }
 
-    if (latestId && latestId !== prevLatestMsgIdRef.current) {
-      const isMine = latestMsg?.authorUid === firebaseUser?.uid;
-      if (isNearBottomRef.current || isMine) {
-        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (newestId && newestId !== prevNewestIdRef.current) {
+      const isMine = newestTopLevelMsg?.authorUid === firebaseUser?.uid;
+      if (isNearLatestEdgeRef.current || isMine) {
+        el.scrollTo({ top: sortMode === 'oldest' ? el.scrollHeight : 0, behavior: 'smooth' });
         setPendingNewCount(0);
         setShowJumpLatest(false);
       } else {
         setPendingNewCount((c) => c + 1);
         setShowJumpLatest(true);
       }
-      prevLatestMsgIdRef.current = latestId;
+      prevNewestIdRef.current = newestId;
     }
-  }, [chronologicalTopLevel, loading, firebaseUser?.uid]);
+  }, [sortedTopLevel, newestTopLevelMsg, sortMode, loading, firebaseUser?.uid]);
 
   const handleLoadOlder = () => {
     const el = scrollContainerRef.current;
@@ -1009,19 +1084,71 @@ export const CommunityPage: React.FC = () => {
 
       {/* Modern Scrollable Real-Time Chat Room */}
       <div className="rounded-2xl bg-[#080705] border border-[#f5b726]/40 shadow-[0_14px_40px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col">
-        {/* Chat Stream Subheader */}
+        {/* Chat Stream Subheader + Real 5-Option Sorting Dropdown */}
         <div className="px-4 py-2.5 bg-[#120e08] border-b border-stone-800/90 flex items-center justify-between gap-2 text-[11px] text-stone-400">
           <span>
-            Showing <strong className="text-[#fde68a] font-mono-tabular">{chronologicalTopLevel.length}</strong> conversation threads
+            Showing <strong className="text-[#fde68a] font-mono-tabular">{sortedTopLevel.length}</strong> conversation threads
           </span>
-          <button
-            type="button"
-            onClick={() => scrollToBottom('smooth')}
-            className="text-[#fde68a] hover:text-[#f5b726] font-semibold inline-flex items-center gap-1 cursor-pointer"
-          >
-            Latest
-            <ChevronDown className="w-3.5 h-3.5" />
-          </button>
+
+          <div ref={sortMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setSortDropdownOpen((prev) => !prev)}
+              aria-haspopup="listbox"
+              aria-expanded={sortDropdownOpen}
+              aria-label="Sort community messages"
+              className="px-2.5 py-1.5 rounded-lg border border-[#f5b726]/35 bg-black/45 hover:border-[#f5b726]/65 text-[#fde68a] hover:text-[#f5b726] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <span>{COMMUNITY_SORT_OPTIONS.find((opt) => opt.id === sortMode)?.label || 'Latest'}</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${sortDropdownOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {sortDropdownOpen && (
+              <div
+                role="listbox"
+                aria-label="Sort messages by"
+                className="absolute right-0 mt-1.5 w-52 rounded-xl bg-[#141009] border border-[#f5b726]/50 shadow-[0_12px_32px_rgba(0,0,0,0.85)] py-1.5 z-30"
+              >
+                {COMMUNITY_SORT_OPTIONS.map((option) => {
+                  const active = sortMode === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        setSortMode(option.id);
+                        setSortDropdownOpen(false);
+                        setShowJumpLatest(false);
+                        setPendingNewCount(0);
+                        window.setTimeout(() => {
+                          const el = scrollContainerRef.current;
+                          if (!el) return;
+                          el.scrollTo({
+                            top: option.id === 'oldest' ? el.scrollHeight : 0,
+                            behavior: 'smooth',
+                          });
+                          isNearLatestEdgeRef.current = true;
+                        }, 30);
+                      }}
+                      className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#f5b726]/18 text-[#fde68a]'
+                          : 'text-stone-300 hover:bg-white/5 hover:text-white'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold leading-tight">{option.label}</div>
+                        <div className="text-[10px] text-stone-400 leading-tight mt-0.5">{option.description}</div>
+                      </div>
+                      {active && <Check className="w-3.5 h-3.5 text-[#f5b726] shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Dedicated Scrollable Message Viewport */}
@@ -1031,7 +1158,7 @@ export const CommunityPage: React.FC = () => {
             onScroll={handleChatScroll}
             className="h-[52vh] min-h-[340px] max-h-[580px] overflow-y-auto px-3 sm:px-4 py-3.5 space-y-3"
           >
-            {hasMore && !loading && (
+            {hasMore && !loading && sortMode === 'oldest' && (
               <div className="flex justify-center pb-1">
                 <button
                   type="button"
@@ -1047,13 +1174,13 @@ export const CommunityPage: React.FC = () => {
               <div className="h-full min-h-[260px] flex items-center justify-center text-xs text-stone-400">
                 Connecting to real-time community chat…
               </div>
-            ) : chronologicalTopLevel.length === 0 ? (
+            ) : sortedTopLevel.length === 0 ? (
               <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-4 text-xs text-stone-400 space-y-2">
                 <MessageSquare className="w-7 h-7 text-[#f5b726]/65" />
                 <div>No approved messages yet. Start the conversation responsibly!</div>
               </div>
             ) : (
-              chronologicalTopLevel.map((msg) => {
+              sortedTopLevel.map((msg) => {
                 const replies = repliesByParent[msg.id] || [];
                 const isOwn = msg.authorUid === firebaseUser?.uid;
                 const isEditing = editingId === msg.id;
@@ -1175,24 +1302,23 @@ export const CommunityPage: React.FC = () => {
                             </button>
                           )}
                           {!isOwn && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleReport(msg.id)}
-                                aria-label="Report message"
-                                className="text-stone-500 hover:text-amber-400 p-1 cursor-pointer"
-                              >
-                                <Flag className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleBlock(msg.authorUid)}
-                                aria-label="Block user"
-                                className="text-stone-500 hover:text-red-400 p-1 cursor-pointer"
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReportReason(REPORT_REASONS[0]);
+                                setConfirmReportTarget({
+                                  id: msg.id,
+                                  authorName: msg.authorName || 'Miner',
+                                  preview: String(msg.text || '').slice(0, 120),
+                                });
+                              }}
+                              aria-label="Report message"
+                              title="Report message for moderator review"
+                              className="text-stone-400 hover:text-amber-300 px-1.5 py-1 rounded-md hover:bg-amber-950/35 cursor-pointer inline-flex items-center gap-1 text-[11px]"
+                            >
+                              <Flag className="w-3.5 h-3.5" />
+                              <span>Report</span>
+                            </button>
                           )}
                           {isAdmin && (
                             <button
@@ -1265,20 +1391,28 @@ export const CommunityPage: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Reactions + Reply Toggle */}
+                      {/* Reactions (strictly 1 per user per message) + Reply Toggle */}
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {['🔥', '⛏️', '🪙', '👍', '🚀'].map((emoji) => {
-                            const count = (msg.reactions?.[emoji] || []).length;
-                            const reacted = (msg.reactions?.[emoji] || []).includes(firebaseUser?.uid);
+                          {COMMUNITY_REACTIONS.map((emoji) => {
+                            const rawList = Array.isArray(msg.reactions?.[emoji]) ? msg.reactions[emoji] : [];
+                            const uniqueReactors = Array.from(
+                              new Set(rawList.filter((u: unknown) => typeof u === 'string' && u.length > 0))
+                            );
+                            const count = uniqueReactors.length;
+                            const reacted = Boolean(firebaseUser?.uid && uniqueReactors.includes(firebaseUser.uid));
+                            const busyReact = Boolean(reactingIds[msg.id]);
                             return (
                               <button
                                 key={emoji}
                                 type="button"
+                                disabled={busyReact}
+                                aria-pressed={reacted}
+                                aria-label={`React with ${emoji}${count > 0 ? `, ${count} selected` : ''}`}
                                 onClick={() => handleReact(msg.id, emoji)}
-                                className={`px-2 py-1 rounded-lg text-xs border cursor-pointer ${
+                                className={`px-2 py-1 rounded-lg text-xs border transition-colors cursor-pointer disabled:opacity-60 ${
                                   reacted
-                                    ? 'border-[#f5b726]/60 bg-[#f5b726]/15 text-[#fde68a]'
+                                    ? 'border-[#f5b726]/75 bg-[#f5b726]/20 text-[#fde68a] font-semibold'
                                     : 'border-stone-800 bg-black/35 text-stone-300 hover:border-stone-600'
                                 }`}
                               >
@@ -1421,16 +1555,36 @@ export const CommunityPage: React.FC = () => {
                 );
               })
             )}
+
+            {hasMore && !loading && sortMode !== 'oldest' && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={handleLoadOlder}
+                  className="px-4 py-2 rounded-xl border border-[#f5b726]/40 bg-[#120e07] text-xs font-semibold text-[#fde68a] hover:bg-[#f5b726]/10 cursor-pointer"
+                >
+                  Load Older Messages
+                </button>
+              </div>
+            )}
           </div>
 
-          {showJumpLatest && chronologicalTopLevel.length > 0 && (
+          {showJumpLatest && sortedTopLevel.length > 0 && (
             <button
               type="button"
-              onClick={() => scrollToBottom('smooth')}
+              onClick={() => scrollToLatestEdge('smooth')}
               className="absolute bottom-3 right-3 px-3 py-1.5 rounded-xl bg-[#f5b726] hover:bg-[#fbbf24] text-black text-xs font-extrabold shadow-[0_6px_18px_rgba(245,183,38,0.4)] inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <ChevronDown className="w-3.5 h-3.5" />
-              {pendingNewCount > 0 ? `${pendingNewCount} New` : 'Jump to Latest'}
+              {sortMode === 'oldest' ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronUp className="w-3.5 h-3.5" />
+              )}
+              {pendingNewCount > 0
+                ? `${pendingNewCount} New`
+                : sortMode === 'oldest'
+                ? 'Jump to Latest'
+                : 'Back to Top'}
             </button>
           )}
         </div>
@@ -1527,6 +1681,92 @@ export const CommunityPage: React.FC = () => {
           </div>
         </form>
       </div>
+
+      {/* Report Confirmation Dialog (never hides or deletes message for normal users) */}
+      {confirmReportTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="report-msg-dialog-title"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="max-w-sm w-full rounded-2xl bg-[#110e09] border border-amber-500/50 p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className="w-9 h-9 rounded-xl bg-amber-950/70 border border-amber-500/45 flex items-center justify-center text-amber-300 shrink-0">
+                  <Flag className="w-4 h-4" />
+                </span>
+                <div>
+                  <h2 id="report-msg-dialog-title" className="font-display text-base font-bold text-white">
+                    Report this message?
+                  </h2>
+                  <span className="text-[11px] text-stone-400">
+                    Author: {confirmReportTarget.authorName}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingReport}
+                onClick={() => setConfirmReportTarget(null)}
+                aria-label="Close report dialog"
+                className="text-stone-400 hover:text-white p-1 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-stone-300 leading-relaxed">
+              This sends the message to moderators for review. Reporting does not delete or hide messages from Community Chat.
+            </p>
+
+            {confirmReportTarget.preview && (
+              <div className="rounded-xl bg-black/55 border border-stone-800 px-3 py-2 text-[11px] text-stone-400 italic truncate">
+                &ldquo;{confirmReportTarget.preview}&rdquo;
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="community-report-reason" className="block text-[11px] font-semibold text-[#fde68a]">
+                Reason
+              </label>
+              <select
+                id="community-report-reason"
+                value={reportReason}
+                onChange={(e) => setReportReason(e.target.value)}
+                disabled={submittingReport}
+                className="w-full rounded-xl bg-black/70 border border-stone-700 px-3 py-2 text-xs text-white focus:outline-none focus:border-[#f5b726]"
+              >
+                {REPORT_REASONS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={submittingReport}
+                onClick={() => setConfirmReportTarget(null)}
+                className="px-4 py-2 rounded-xl border border-stone-700 text-xs font-semibold text-stone-200 hover:bg-white/5 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={submittingReport}
+                onClick={handleConfirmReport}
+                className="px-4 py-2 rounded-xl bg-[#f5b726] hover:bg-[#fbbf24] text-black text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                {submittingReport ? 'Submitting…' : 'Submit Report'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Delete Confirmation Dialog */}
       {confirmDeleteTarget && (

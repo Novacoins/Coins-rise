@@ -13,20 +13,20 @@ import {
   Users,
 } from 'lucide-react';
 import { useCoinsRise } from '../context/CoinsRiseContext';
-import { DAILY_REWARD_CRT, REFERRAL_COMMISSION_RATE, TAP_REWARD_CRT } from '../shared/constants';
+import { DAILY_REWARD_CRT, REFERRAL_COMMISSION_RATE, TAP_REWARD_CRT, TIER_CONFIG } from '../shared/constants';
 
 export const GuidesPage: React.FC = () => {
   const { setTourOpen, navigate } = useCoinsRise();
   const guides = [
     {
       title: '1. Getting Started & Automatic 24/7 Mining',
-      body: 'Every Coins Rise visitor receives an instant server-authenticated session starting at Plus 2 (0.000000002 CRT/sec). Automatic mining continues 24/7 using authoritative server timestamps even while offline.',
+      body: `Every Coins Rise visitor receives an instant server-authenticated session starting at Plus 2 (${TIER_CONFIG.plus2.ratePerSec.toFixed(9)} CRT/sec). Automatic mining continues 24/7 using authoritative server timestamps even while offline.`,
       action: () => navigate('home'),
       actionLabel: 'Go to Miner',
     },
     {
-      title: '2. Interactive Miner & Tap Reward (+0.000000005 CRT)',
-      body: `Tap the underground human miner on the homepage to swing the pickaxe into the gold ore seam. Each cooldown-verified strike awards +${TAP_REWARD_CRT.toFixed(9)} CRT atomically in your server ledger.`,
+      title: `2. Interactive Miner & Tap Reward (+${TAP_REWARD_CRT} CRT)`,
+      body: `Tap the underground human miner on the homepage to swing the pickaxe into the gold ore seam. Each cooldown-verified strike awards +${TAP_REWARD_CRT} CRT atomically in your server ledger.`,
       action: () => navigate('home'),
       actionLabel: 'Mine Gold Vein',
     },
@@ -38,7 +38,7 @@ export const GuidesPage: React.FC = () => {
     },
     {
       title: '4. Plus 5 (Day 37) & Plus 10 ($5 Upgrade)',
-      body: 'At the exact 37-day mark, accounts automatically advance to Plus 5 (0.000000005 CRT/sec). Verified $5 upgrades unlock Plus 10 (0.000000010 CRT/sec) immediately.',
+      body: `At the exact 37-day mark, accounts automatically advance to Plus 5 (${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec). Verified $5 upgrades unlock Plus 10 (${TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT/sec) immediately.`,
       action: () => navigate('upgrade'),
       actionLabel: 'Inspect Tiers',
     },
@@ -113,13 +113,13 @@ export const HowItWorksPage: React.FC = () => (
         <div className="rounded-xl bg-black/45 border border-stone-800 p-4 space-y-1.5">
           <div className="font-bold text-white">2. Three-Tier Speed Progression</div>
           <p className="text-xs text-stone-300">
-            Accounts start at Plus 2 (`0.000000002 CRT/sec`), advance automatically to Plus 5 (`0.000000005 CRT/sec`) after 37 elapsed days, and can unlock Plus 10 (`0.000000010 CRT/sec`) immediately via a verified $5 payment webhook.
+            Accounts start at Plus 2 (`{TIER_CONFIG.plus2.ratePerSec.toFixed(9)} CRT/sec`), advance automatically to Plus 5 (`{TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec`) after 37 elapsed days, and can unlock Plus 10 (`{TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT/sec`) immediately via a verified $5 payment webhook.
           </p>
         </div>
         <div className="rounded-xl bg-black/45 border border-stone-800 p-4 space-y-1.5">
           <div className="font-bold text-white">3. Active Engagement + 5% Referral Commissions</div>
           <p className="text-xs text-stone-300">
-            Earn +{TAP_REWARD_CRT.toFixed(9)} CRT per verified pickaxe strike, +{DAILY_REWARD_CRT} CRT+ daily Africa/Lagos rewards, task &amp; achievement rewards, and {Math.round(REFERRAL_COMMISSION_RATE * 100)}% commission on qualifying activity by referred miners.
+            Earn +{TAP_REWARD_CRT} CRT per verified pickaxe strike, +{DAILY_REWARD_CRT} CRT+ daily Africa/Lagos rewards, task &amp; achievement rewards, and {Math.round(REFERRAL_COMMISSION_RATE * 100)}% commission on qualifying activity by referred miners.
           </p>
         </div>
         <div className="rounded-xl bg-black/45 border border-stone-800 p-4 space-y-1.5">
@@ -195,11 +195,11 @@ export const FaqPage: React.FC = () => {
     },
     {
       q: 'How does automatic 24/7 mining work?',
-      a: 'Your account begins at Plus 2 (0.000000002 CRT/sec). Even when you close your browser or go offline, the backend settles accrued seconds accurately from your last settlement timestamp.',
+      a: `Your account begins at Plus 2 (${TIER_CONFIG.plus2.ratePerSec.toFixed(9)} CRT/sec). Even when you close your browser or go offline, the backend settles accrued seconds accurately from your last settlement timestamp.`,
     },
     {
       q: 'When does Plus 5 unlock, and what is Plus 10?',
-      a: 'Plus 5 (0.000000005 CRT/sec) unlocks automatically at the exact 37-day mark. Plus 10 (0.000000010 CRT/sec) unlocks immediately upon a verified $5 USD payment webhook.',
+      a: `Plus 5 (${TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT/sec) unlocks automatically at the exact 37-day mark. Plus 10 (${TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT/sec) unlocks immediately upon a verified $5 USD payment webhook.`,
     },
     {
       q: `How does the ${DAILY_REWARD_CRT} CRT Daily Reward reset?`,

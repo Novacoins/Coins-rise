@@ -612,7 +612,7 @@ export const UpgradePage: React.FC = () => {
           <div className="rounded-xl bg-amber-950/25 border border-[#f5b726]/45 p-3.5 space-y-1">
             <div className="text-[#fde68a]">Plus 10 Target Tier</div>
             <div className="text-base font-bold text-[#f5b726]">Plus 10 (Immediate)</div>
-            <div className="font-mono-tabular text-white">0.000000010 CRT / sec</div>
+            <div className="font-mono-tabular text-white">{TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT / sec</div>
           </div>
         </div>
 
@@ -1305,7 +1305,7 @@ export const HistoryPage: React.FC = () => {
           <div className="flex flex-wrap gap-1.5">
             {[
               { id: 'all', label: 'All' },
-              { id: 'tap_reward', label: 'Tap (+0.000000005)' },
+              { id: 'tap_reward', label: 'Tap (+5 CRT)' },
               { id: 'auto_mining', label: 'Auto Mining' },
               { id: 'daily_reward', label: 'Daily Reward' },
               { id: 'achievement_reward', label: 'Achievements' },

@@ -50,9 +50,9 @@ const TOUR_STEPS: TourStep[] = [
     visual: 'tiers',
   },
   {
-    title: 'Interactive Miner & +5 Unit Tap Reward',
+    title: 'Interactive Miner & +5 CRT Tap Reward',
     description:
-      'Tap the underground human miner to swing the pickaxe into the gold vein, break free a gold nugget, and earn +0.000000005 CRT (+5 smallest CRT units) per server-validated tap.',
+      'Tap the underground human miner to swing the pickaxe into the gold vein, break free a gold nugget, and earn +5 CRT per server-validated tap.',
     badge: 'Step 6 of 12 · Tap Reward',
     route: 'home',
   },
