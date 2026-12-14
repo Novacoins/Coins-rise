@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Calendar,
+  CandlestickChart,
   CheckCircle2,
   Clock,
   Coins,
@@ -50,6 +51,7 @@ export const DailyRewardPage: React.FC = () => {
     firebaseUser,
     apiFetch,
     refreshSession,
+    navigate,
     notify,
     iamSetupRequired,
     lagosTodayKey,
@@ -305,9 +307,9 @@ export const DailyRewardPage: React.FC = () => {
           {/* 7-Day Progressive Streak Calendar with Distinct Realistic Visual Backgrounds */}
           <div>
             <h2 className="text-sm font-semibold text-stone-100 mb-3">
-              7-Day Reward Schedule (200 to 600 CRT)
+              7-Day Reward Schedule (200 to 600 CRT) &amp; Market Challenge
             </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {DAILY_REWARD_SCHEDULE.map((item) => {
                 const completedInCycle = completedDaysInCycle >= item.day;
                 const isToday = !claimedToday && item.day === nextDailyScheduleDay;
@@ -373,6 +375,56 @@ export const DailyRewardPage: React.FC = () => {
                   </div>
                 );
               })}
+
+              {/* 8th Feature Card: CandleTap Market Challenge */}
+              <button
+                type="button"
+                onClick={() => navigate('candletap')}
+                className="group relative overflow-hidden rounded-xl border border-[#f5b726]/85 p-3 text-center flex flex-col justify-between min-h-[118px] cursor-pointer transition-all hover:-translate-y-0.5 shadow-[0_0_24px_rgba(245,183,38,0.28)] focus-visible:outline-2 focus-visible:outline-[#f5b726] focus-visible:outline-offset-2"
+              >
+                <img
+                  src={CARD_VISUALS.financialCharts}
+                  alt="Dark crypto candlestick trading charts"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 w-full h-full object-cover brightness-80 contrast-110 transition-transform duration-300 group-hover:scale-105"
+                />
+                {/* Subtle animated gold glow border aura */}
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 rounded-xl shadow-[inset_0_0_20px_rgba(245,183,38,0.4)] ${
+                    !user?.reducedMotion ? 'animate-candle-card-aura' : ''
+                  }`}
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-[#1c1304]/78 to-black/50"
+                />
+
+                <div className="relative z-10 flex items-center justify-center gap-1.5">
+                  <svg viewBox="0 0 28 22" className="w-6 h-5 shrink-0" aria-hidden="true">
+                    <line x1="6" y1="2" x2="6" y2="20" stroke="#4ade80" strokeWidth="1.5" />
+                    <rect x="3.5" y="6" width="5" height="9" rx="1" fill="#22c55e" />
+                    <line x1="14" y1="4" x2="14" y2="19" stroke="#f87171" strokeWidth="1.5" />
+                    <rect x="11.5" y="7" width="5" height="7" rx="1" fill="#ef4444" />
+                    <line x1="22" y1="1" x2="22" y2="17" stroke="#fde68a" strokeWidth="1.5" />
+                    <rect x="19.5" y="4" width="5" height="8" rx="1" fill="#f5b726" />
+                  </svg>
+                  <CandlestickChart className="w-4 h-4 text-[#fde68a] shrink-0 hidden sm:block" />
+                </div>
+
+                <div className="relative z-10 my-1 space-y-0.5">
+                  <div className="text-[11px] font-extrabold tracking-tight text-[#fde68a] leading-tight">
+                    CandleTap Market Challenge
+                  </div>
+                  <p className="text-[9.5px] text-stone-200/95 leading-snug">
+                    Read the market movement and earn CRT rewards.
+                  </p>
+                </div>
+
+                <span className="relative z-10 inline-flex items-center justify-center w-full py-1 px-2 rounded-lg bg-gradient-to-r from-[#f5b726] to-[#fde68a] text-black text-[10px] font-extrabold uppercase tracking-wide shadow-[0_2px_10px_rgba(245,183,38,0.35)] group-hover:brightness-110">
+                  Explore Now
+                </span>
+              </button>
             </div>
           </div>
 

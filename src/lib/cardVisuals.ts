@@ -57,6 +57,8 @@ export function getLedgerCardVisual(eventType: string): { src: string; alt: stri
       return { src: CARD_VISUALS.goldRock, alt: 'Gold ore vein tap reward' };
     case 'daily_reward':
       return { src: CARD_VISUALS.treasureVault, alt: 'Daily reward treasure vault' };
+    case 'candletap_reward':
+      return { src: CARD_VISUALS.financialCharts, alt: 'CandleTap Market Challenge chart reward' };
     case 'referral_commission':
       return { src: CARD_VISUALS.cryptoNetwork, alt: 'Referral network commission' };
     case 'achievement_reward':

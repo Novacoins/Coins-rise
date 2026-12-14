@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Loader2, Mail, Send } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Loader2, Mail, RefreshCw, Send } from 'lucide-react';
 import { useCoinsRise } from '../context/CoinsRiseContext';
 import { SUPPORT_CATEGORIES } from '../shared/constants';
+import { getBundledWeb3FormsKey, submitSupportEmailViaWeb3Forms } from '../lib/web3forms';
 
 export interface SupportTicketItem {
   id: string;
@@ -47,7 +48,13 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
   const [subject, setSubject] = useState('');
   const [category, setCategory] = useState<string>(defaultCategory);
   const [message, setMessage] = useState('');
+  const [botcheck, setBotcheck] = useState(false);
   const [sending, setSending] = useState(false);
+  const [retryingPending, setRetryingPending] = useState(false);
+  const [pendingRetryTicket, setPendingRetryTicket] = useState<{
+    ticket: SupportTicketItem;
+    accessKey: string;
+  } | null>(null);
   const [clientRequestId, setClientRequestId] = useState(
     () => `sup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
   );
@@ -67,6 +74,7 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
   const prefilledNameRef = useRef(false);
   const prefilledEmailRef = useRef(false);
   const submittingLockRef = useRef(false);
+  const lastSubmitAttemptAtRef = useRef(0);
 
   useEffect(() => {
     if (!prefilledNameRef.current && user?.displayName && !user.displayName.startsWith('Miner ')) {
@@ -112,13 +120,88 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
     };
   };
 
+  const syncDeliveryStatus = async (ticketId: string, delivered: boolean, errorMessage?: string) => {
+    try {
+      await apiFetch(`/api/support/ticket/${encodeURIComponent(ticketId)}/delivery-status`, {
+        method: 'POST',
+        body: JSON.stringify({ delivered, errorMessage }),
+      });
+    } catch {
+      // Ticket remains safely saved in Firestore; UI still reflects actual Web3Forms result
+    }
+  };
+
+  const handleRetryInline = async () => {
+    if (!pendingRetryTicket || retryingPending) return;
+    setRetryingPending(true);
+    setSubmitError(null);
+    try {
+      let accessKey = pendingRetryTicket.accessKey || getBundledWeb3FormsKey();
+      if (!accessKey) {
+        const cfg = await apiFetch('/api/support/web3forms-config').catch(() => null);
+        accessKey = String(cfg?.accessKey || '');
+      }
+      const ticket = pendingRetryTicket.ticket;
+      const result = await submitSupportEmailViaWeb3Forms({
+        accessKey,
+        ticketId: ticket.id,
+        fullName: ticket.fullName || '',
+        replyEmail: ticket.replyEmail || '',
+        subject: ticket.subject,
+        category: ticket.category,
+        message: ticket.message,
+        createdAt: ticket.createdAt,
+        botcheck,
+      });
+      await syncDeliveryStatus(ticket.id, result.delivered, result.errorMessage);
+      if (!result.delivered) {
+        const errMsg = result.errorMessage || 'Web3Forms email delivery failed. Please try again.';
+        setSubmitError({ ticketId: ticket.id, message: errMsg });
+        notify('error', errMsg);
+        return;
+      }
+
+      onTicketCreated?.({
+        ...ticket,
+        emailDelivered: true,
+        emailDeliveryStatus: 'sent',
+      });
+      setPendingRetryTicket(null);
+      setSubmittedNotice({
+        ticketId: ticket.id,
+        category: ticket.category,
+        email: ticket.replyEmail || '',
+      });
+      setSubject('');
+      setMessage('');
+      setFieldErrors({});
+      notify('success', 'Email sent successfully! Our support team will get back to you.');
+    } finally {
+      setRetryingPending(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (sending || submittingLockRef.current) return;
 
+    if (botcheck) {
+      setSubmitError({ message: 'Unable to submit request.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (nowMs - lastSubmitAttemptAtRef.current < 4000) {
+      const rateMsg = 'Please wait a few seconds before submitting another support request.';
+      setSubmitError({ message: rateMsg });
+      notify('error', rateMsg);
+      return;
+    }
+
     onClearExternalFeedback?.();
     setSubmittedNotice(null);
     setSubmitError(null);
+    setPendingRetryTicket(null);
 
     const { isValid, cleanName, cleanEmail, cleanSubject, cleanMessage } = validateFields();
     if (!isValid) {
@@ -129,6 +212,7 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
       return;
     }
 
+    lastSubmitAttemptAtRef.current = nowMs;
     submittingLockRef.current = true;
     setSending(true);
     try {
@@ -140,36 +224,79 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
           subject: cleanSubject,
           category,
           message: cleanMessage,
+          botcheck,
           clientRequestId,
         }),
       });
 
-      if (res?.emailDelivered !== true) {
-        throw Object.assign(
-          new Error('Your message could not be confirmed by our email service. Please try again.'),
-          { payload: res }
-        );
-      }
-
-      const newTicket: SupportTicketItem = {
+      const createdAt = res.createdAt || new Date().toISOString();
+      const baseTicket: SupportTicketItem = {
         id: res.ticketId,
         fullName: cleanName,
         replyEmail: cleanEmail,
         subject: cleanSubject,
         category,
         message: cleanMessage,
-        status: 'open',
+        status: res.status || 'open',
+        emailDelivered: false,
+        emailDeliveryStatus: res.emailDeliveryStatus || 'pending',
+        createdAt,
+      };
+
+      // Rotate request ID once Firestore ticket exists so retries never duplicate
+      setClientRequestId(`sup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+      let delivered = res?.emailDelivered === true;
+      let deliveryErrMsg = '';
+      const accessKey = String(res?.web3formsAccessKey || getBundledWeb3FormsKey() || '');
+
+      if (!delivered) {
+        if (res?.deliveryMode === 'web3forms_client' || accessKey) {
+          const w3f = await submitSupportEmailViaWeb3Forms({
+            accessKey,
+            ticketId: res.ticketId,
+            fullName: cleanName,
+            replyEmail: cleanEmail,
+            subject: cleanSubject,
+            category,
+            message: cleanMessage,
+            createdAt,
+            botcheck,
+          });
+          delivered = w3f.delivered;
+          deliveryErrMsg = w3f.errorMessage || '';
+          await syncDeliveryStatus(res.ticketId, delivered, deliveryErrMsg);
+        } else {
+          deliveryErrMsg = 'Your message could not be confirmed by our email service. Please try again.';
+        }
+      }
+
+      if (!delivered) {
+        const failedTicket: SupportTicketItem = {
+          ...baseTicket,
+          emailDelivered: false,
+          emailDeliveryStatus: 'failed',
+        };
+        onTicketCreated?.(failedTicket);
+        setPendingRetryTicket({ ticket: failedTicket, accessKey });
+        const errMsg =
+          deliveryErrMsg ||
+          'Ticket saved, but Web3Forms email delivery failed. Click Retry Email Delivery below without creating a duplicate ticket.';
+        setSubmitError({ ticketId: res.ticketId, message: errMsg });
+        notify('error', errMsg);
+        return;
+      }
+
+      onTicketCreated?.({
+        ...baseTicket,
         emailDelivered: true,
         emailDeliveryStatus: 'sent',
-        createdAt: res.createdAt || new Date().toISOString(),
-      };
-      onTicketCreated?.(newTicket);
+      });
       setSubmittedNotice({ ticketId: res.ticketId, category, email: cleanEmail });
       setSubject('');
       setMessage('');
       setFieldErrors({});
-      setClientRequestId(`sup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-      notify('success', 'Your message has been sent successfully! Our support team will get back to you.');
+      notify('success', 'Email sent successfully! Our support team will get back to you.');
     } catch (err: any) {
       const savedTicketId = err?.payload?.ticketId;
       if (savedTicketId) {
@@ -206,6 +333,18 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
       noValidate
       className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-4 sm:p-5 space-y-4"
     >
+      {/* Hidden Web3Forms spam honeypot field */}
+      <input
+        type="checkbox"
+        name="botcheck"
+        tabIndex={-1}
+        autoComplete="off"
+        checked={botcheck}
+        onChange={(e) => setBotcheck(e.target.checked)}
+        className="hidden"
+        aria-hidden="true"
+      />
+
       <div>
         <h2 className="text-sm sm:text-base font-bold text-white">{title}</h2>
         <p className="text-xs text-stone-400 mt-1 leading-relaxed">{subtitle}</p>
@@ -219,7 +358,7 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div className="font-bold text-emerald-200">
-              Your message has been sent successfully! Our support team will get back to you.
+              Email sent successfully — our support team will reply to you soon.
             </div>
             <div className="text-emerald-100/90">
               {activeNotice.email ? (
@@ -240,14 +379,26 @@ export const SupportContactForm: React.FC<SupportContactFormProps> = ({
           className="rounded-xl bg-red-950/50 border border-red-500/45 p-3.5 text-xs text-red-100 flex items-start gap-2.5"
         >
           <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-          <div className="space-y-1">
+          <div className="space-y-1.5 flex-1">
             <div className="font-bold text-red-200">Message Not Sent</div>
             <div className="text-red-100/90 leading-relaxed">{activeError.message}</div>
             {activeError.ticketId && (
-              <div className="text-red-200/80">
-                Saved Reference ID:{' '}
-                <span className="font-mono-tabular text-[#fde68a]">{activeError.ticketId}</span> — you can edit and
-                try again or use Retry Email Delivery below.
+              <div className="text-red-200/80 flex flex-wrap items-center gap-2">
+                <span>
+                  Saved Reference ID:{' '}
+                  <span className="font-mono-tabular text-[#fde68a]">{activeError.ticketId}</span> — preserved in Your Tickets.
+                </span>
+                {pendingRetryTicket?.ticket.id === activeError.ticketId && (
+                  <button
+                    type="button"
+                    disabled={retryingPending}
+                    onClick={handleRetryInline}
+                    className="px-2.5 py-1 rounded-lg bg-[#f5b726] text-black font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${retryingPending ? 'animate-spin' : ''}`} />
+                    {retryingPending ? 'Retrying…' : 'Retry Email Delivery'}
+                  </button>
+                )}
               </div>
             )}
           </div>

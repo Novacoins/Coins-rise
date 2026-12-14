@@ -13,6 +13,9 @@ import { HomePage } from './pages/HomePage';
 const DailyRewardPage = lazy(() =>
   import('./pages/EngagementPages').then((m) => ({ default: m.DailyRewardPage }))
 );
+const CandleTapPage = lazy(() =>
+  import('./pages/CandleTapPage').then((m) => ({ default: m.CandleTapPage }))
+);
 const AchievementsPage = lazy(() =>
   import('./pages/EngagementPages').then((m) => ({ default: m.AchievementsPage }))
 );
@@ -102,6 +105,8 @@ const PageRouter: React.FC = () => {
         return <HomePage />;
       case 'daily-reward':
         return <DailyRewardPage />;
+      case 'candletap':
+        return <CandleTapPage />;
       case 'achievement':
         return <AchievementsPage />;
       case 'tasks':

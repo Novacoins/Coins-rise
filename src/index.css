@@ -353,6 +353,77 @@
   animation: celebrateCardPop 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes candleCardAura {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes candleBoomShake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  15% {
+    transform: translate3d(-7px, 3px, 0) rotate(-0.6deg);
+  }
+  30% {
+    transform: translate3d(7px, -4px, 0) rotate(0.6deg);
+  }
+  45% {
+    transform: translate3d(-5px, -2px, 0) rotate(-0.4deg);
+  }
+  60% {
+    transform: translate3d(5px, 2px, 0) rotate(0.4deg);
+  }
+  75% {
+    transform: translate3d(-3px, 1px, 0);
+  }
+}
+
+@keyframes lossShockwavePulse {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.25);
+  }
+}
+
+@keyframes victoryHaloSpin {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.06);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+.animate-candle-card-aura {
+  animation: candleCardAura 2.8s ease-in-out infinite;
+}
+
+.animate-candle-boom-shake {
+  animation: candleBoomShake 0.56s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-loss-shockwave {
+  animation: lossShockwavePulse 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-victory-halo {
+  animation: victoryHaloSpin 14s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-tier-red,
   .animate-tier-green,
@@ -371,7 +442,11 @@
   .animate-balance-glow,
   .animate-chest-lid,
   .animate-celebrate-coin,
-  .animate-celebrate-pop {
+  .animate-celebrate-pop,
+  .animate-candle-card-aura,
+  .animate-candle-boom-shake,
+  .animate-loss-shockwave,
+  .animate-victory-halo {
     animation: none !important;
   }
 }

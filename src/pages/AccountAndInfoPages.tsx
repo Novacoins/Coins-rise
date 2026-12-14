@@ -4,6 +4,7 @@ import {
   Bell,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -42,6 +43,7 @@ import { TierSymbol } from '../components/TierSymbol';
 import { MinerAvatarBadge, VerificationBadge } from '../components/IdentityVisuals';
 import { PROFILE_CARD_VISUALS } from '../lib/cardVisuals';
 import { SupportContactForm, SupportTicketItem } from '../components/SupportContactForm';
+import { getBundledWeb3FormsKey, submitSupportEmailViaWeb3Forms } from '../lib/web3forms';
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -755,10 +757,36 @@ export const SupportPage: React.FC = () => {
     setRetryNotice(null);
     setRetryError(null);
     try {
+      const target = tickets.find((t) => t.id === ticketId);
       const res = await apiFetch(`/api/support/ticket/${encodeURIComponent(ticketId)}/retry-email`, {
         method: 'POST',
       });
-      if (res?.emailDelivered) {
+
+      let delivered = res?.emailDelivered === true;
+      let errorMessage = '';
+
+      if (!delivered && (res?.deliveryMode === 'web3forms_client' || getBundledWeb3FormsKey())) {
+        const accessKey = String(res?.web3formsAccessKey || getBundledWeb3FormsKey() || '');
+        const tData = res?.ticket || target;
+        const w3f = await submitSupportEmailViaWeb3Forms({
+          accessKey,
+          ticketId,
+          fullName: String(tData?.fullName || 'Coins Rise User'),
+          replyEmail: String(tData?.replyEmail || ''),
+          subject: String(tData?.subject || 'Support Request'),
+          category: String(tData?.category || 'General Questions'),
+          message: String(tData?.message || ''),
+          createdAt: String(tData?.createdAt || new Date().toISOString()),
+        });
+        delivered = w3f.delivered;
+        errorMessage = w3f.errorMessage || '';
+        await apiFetch(`/api/support/ticket/${encodeURIComponent(ticketId)}/delivery-status`, {
+          method: 'POST',
+          body: JSON.stringify({ delivered, errorMessage }),
+        }).catch(() => {});
+      }
+
+      if (delivered) {
         setTickets((prev) =>
           prev.map((t) =>
             t.id === ticketId
@@ -766,13 +794,14 @@ export const SupportPage: React.FC = () => {
               : t
           )
         );
-        const target = tickets.find((t) => t.id === ticketId);
         setRetryNotice({
           ticketId,
           category: target?.category || 'Support',
           email: target?.replyEmail,
         });
-        notify('success', 'Your message has been sent successfully! Our support team will get back to you.');
+        notify('success', 'Email sent successfully! Our support team will get back to you.');
+      } else {
+        throw new Error(errorMessage || 'Email delivery retry failed. Your ticket remains safely saved.');
       }
     } catch (err: any) {
       const errMsg = err?.message || 'Email delivery retry failed. Your ticket remains saved.';
@@ -874,6 +903,12 @@ export const SupportPage: React.FC = () => {
                 </div>
                 {t.message && (
                   <p className="text-stone-300 whitespace-pre-wrap leading-relaxed break-words">{t.message}</p>
+                )}
+                {t.emailDelivered === true && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Email sent successfully</span>
+                  </div>
                 )}
                 {emailPending && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-red-950/35 border border-red-500/35 px-2.5 py-2 text-[11px] text-red-200">

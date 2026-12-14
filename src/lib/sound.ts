@@ -68,3 +68,59 @@ export function playRewardChime(enabled: boolean) {
     osc.stop(start + 0.3);
   });
 }
+
+export function playCandleWinFanfare(enabled: boolean) {
+  if (!enabled) return;
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+  const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+  notes.forEach((f, idx) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = idx === notes.length - 1 ? 'triangle' : 'sine';
+    const start = now + idx * 0.065;
+    const dur = idx === notes.length - 1 ? 0.52 : 0.32;
+    osc.frequency.setValueAtTime(f, start);
+    gain.gain.setValueAtTime(0.11, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + dur + 0.02);
+  });
+}
+
+export function playCandleImpactBoom(enabled: boolean) {
+  if (!enabled) return;
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  // Low sub-bass cinematic impact boom
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(145, now);
+  osc.frequency.exponentialRampToValueAtTime(34, now + 0.42);
+  gain.gain.setValueAtTime(0.22, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.5);
+
+  // Subtle descending warning tone
+  const tone = ctx.createOscillator();
+  const toneGain = ctx.createGain();
+  tone.type = 'triangle';
+  tone.frequency.setValueAtTime(290, now + 0.04);
+  tone.frequency.exponentialRampToValueAtTime(110, now + 0.34);
+  toneGain.gain.setValueAtTime(0.09, now + 0.04);
+  toneGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+  tone.connect(toneGain);
+  toneGain.connect(ctx.destination);
+  tone.start(now + 0.04);
+  tone.stop(now + 0.38);
+}
+

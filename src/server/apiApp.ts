@@ -9,6 +9,11 @@ import {
   ACHIEVEMENTS_CATALOG,
   addCrtExact,
   buildMiningProgression,
+  CANDLETAP_DAILY_ROUND_LIMIT,
+  CANDLETAP_OBSERVE_MS,
+  CANDLETAP_REWARD_CRT,
+  CandleBar,
+  CandleTapDirection,
   computeServerAuthoritativeSettlement,
   DAILY_RESET_TIMEZONE,
   DAILY_TAP_LIMIT,
@@ -1444,6 +1449,371 @@ export function createApiApp(): Express {
     }
   });
 
+  function generateCandleTapMarketRound(): {
+    seedCandles: CandleBar[];
+    closingCandles: CandleBar[];
+    entryPrice: number;
+    settlementPrice: number;
+    resolvedDirection: CandleTapDirection;
+  } {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const randFloat = (min: number, max: number) => {
+      const unit = crypto.randomInt(0, 10_000) / 10_000;
+      return min + unit * (max - min);
+    };
+
+    let price = round2(68120 + crypto.randomInt(0, 1450));
+    const nowMin = Math.floor(Date.now() / 60_000);
+    const formatMinute = (offsetBars: number) => {
+      const dt = new Date((nowMin + offsetBars) * 60_000);
+      return `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}`;
+    };
+
+    const seedCandles: CandleBar[] = [];
+    for (let i = 0; i < 18; i++) {
+      const open = round2(price);
+      const drift = randFloat(-78, 82);
+      const close = round2(Math.max(50_000, open + drift));
+      const wickUp = randFloat(12, 48);
+      const wickDown = randFloat(12, 48);
+      const high = round2(Math.max(open, close) + wickUp);
+      const low = round2(Math.min(open, close) - wickDown);
+      seedCandles.push({
+        timeLabel: formatMinute(i - 18),
+        open,
+        high,
+        low,
+        close,
+      });
+      price = close;
+    }
+
+    const entryPrice = round2(price);
+    const resolvedDirection: CandleTapDirection = crypto.randomInt(0, 2) === 0 ? 'up' : 'down';
+    const dirSign = resolvedDirection === 'up' ? 1 : -1;
+
+    const closingCandles: CandleBar[] = [];
+    const steps = [0.22, -0.14, 0.36, 0.42, 0.58];
+    for (let i = 0; i < steps.length; i++) {
+      const open = round2(price);
+      const impulse = dirSign * randFloat(42, 95) * steps[i] + randFloat(-14, 14);
+      let close = round2(open + impulse);
+      if (i === steps.length - 1) {
+        const minGap = 45;
+        if (resolvedDirection === 'up' && close <= entryPrice + minGap) {
+          close = round2(entryPrice + minGap + randFloat(18, 64));
+        } else if (resolvedDirection === 'down' && close >= entryPrice - minGap) {
+          close = round2(entryPrice - minGap - randFloat(18, 64));
+        }
+      }
+      const wickUp = randFloat(10, 42);
+      const wickDown = randFloat(10, 42);
+      const high = round2(Math.max(open, close) + wickUp);
+      const low = round2(Math.min(open, close) - wickDown);
+      closingCandles.push({
+        timeLabel: formatMinute(i),
+        open,
+        high,
+        low,
+        close,
+      });
+      price = close;
+    }
+
+    const settlementPrice = round2(price);
+    return { seedCandles, closingCandles, entryPrice, settlementPrice, resolvedDirection };
+  }
+
+  // 4a-ct. CandleTap Market Challenge status & resolved round history (never exposes unresolved round direction)
+  app.get('/api/candletap/status', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const todayKey = getAfricaLagosDateKey();
+    try {
+      const [userSnap, roundsSnap] = await Promise.all([
+        adminDb.doc(`users/${uid}`).get(),
+        adminDb
+          .collection(`users/${uid}/candletapRounds`)
+          .orderBy('createdAtMs', 'desc')
+          .limit(20)
+          .get(),
+      ]);
+      const data = userSnap.exists ? userSnap.data()! : {};
+      const dailyUsed = data.candleTapDateKey === todayKey ? Number(data.candleTapRoundsToday || 0) : 0;
+      const recentRounds = roundsSnap.docs
+        .map((d) => d.data())
+        .filter((r) => r.status === 'won' || r.status === 'lost')
+        .slice(0, 8)
+        .map((r) => ({
+          roundId: String(r.roundId || ''),
+          status: r.status as 'won' | 'lost',
+          prediction: r.prediction as CandleTapDirection,
+          actualDirection: r.resolvedDirection as CandleTapDirection,
+          awardedCrt: Number(r.awardedCrt || 0),
+          entryPrice: Number(r.entryPrice || 0),
+          settlementPrice: Number(r.settlementPrice || 0),
+          resolvedAt: String(r.resolvedAt || ''),
+        }));
+
+      return res.json({
+        dailyUsed,
+        dailyLimit: CANDLETAP_DAILY_ROUND_LIMIT,
+        remainingToday: Math.max(0, CANDLETAP_DAILY_ROUND_LIMIT - dailyUsed),
+        rewardCrt: CANDLETAP_REWARD_CRT,
+        observeMs: CANDLETAP_OBSERVE_MS,
+        totalWins: Number(data.candleTapWins || 0),
+        recentRounds,
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 4b-ct. Start a new server-authoritative CandleTap round (outcome stays hidden server-side)
+  app.post('/api/candletap/round', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`candletap_round:${uid}`, 20, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Market feed cooling down. Please wait a few seconds before starting another round.',
+      });
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const todayKey = getAfricaLagosDateKey(new Date(nowMs));
+
+    try {
+      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      if (!userSnap.exists) {
+        return res.status(404).json({ error: 'PROFILE_NOT_FOUND', message: 'User profile not found.' });
+      }
+      const data = userSnap.data()!;
+      const dailyUsed = data.candleTapDateKey === todayKey ? Number(data.candleTapRoundsToday || 0) : 0;
+      if (dailyUsed >= CANDLETAP_DAILY_ROUND_LIMIT) {
+        return res.status(429).json({
+          error: 'DAILY_CANDLETAP_LIMIT',
+          message: `Daily CandleTap limit (${CANDLETAP_DAILY_ROUND_LIMIT} rounds) reached. Resets at 00:00 ${DAILY_RESET_TIMEZONE}.`,
+        });
+      }
+
+      const roundId = `ct_${nowMs.toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+      const market = generateCandleTapMarketRound();
+
+      await adminDb.doc(`users/${uid}/candletapRounds/${roundId}`).set({
+        roundId,
+        userId: uid,
+        status: 'active',
+        dateKey: todayKey,
+        entryPrice: market.entryPrice,
+        settlementPrice: market.settlementPrice,
+        resolvedDirection: market.resolvedDirection,
+        closingCandles: market.closingCandles,
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + 10 * 60_000,
+      });
+
+      return res.json({
+        roundId,
+        pair: 'CRT / USDT',
+        seedCandles: market.seedCandles,
+        entryPrice: market.entryPrice,
+        observeMs: CANDLETAP_OBSERVE_MS,
+        rewardCrt: CANDLETAP_REWARD_CRT,
+        dailyUsed,
+        dailyLimit: CANDLETAP_DAILY_ROUND_LIMIT,
+        createdAtMs: nowMs,
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 4c-ct. Resolve a CandleTap prediction atomically (+5 CRT on exact match, 0 CRT on miss)
+  app.post('/api/candletap/resolve', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const roundId = sanitizeText(req.body?.roundId, 64);
+    const predictionRaw = sanitizeText(req.body?.prediction, 16).toLowerCase();
+    if (!roundId || !/^[a-zA-Z0-9_-]{8,64}$/.test(roundId)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid CandleTap round ID.' });
+    }
+    if (predictionRaw !== 'up' && predictionRaw !== 'down') {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Prediction must be "up" or "down".' });
+    }
+    const prediction = predictionRaw as CandleTapDirection;
+
+    if (!checkRateLimit(`candletap_resolve:${uid}`, 20, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many submissions. Please pause briefly before submitting again.',
+      });
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const todayKey = getAfricaLagosDateKey(new Date(nowMs));
+
+    try {
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const roundRef = adminDb.doc(`users/${uid}/candletapRounds/${roundId}`);
+        const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc(`candletap_${roundId}`);
+
+        const [userSnap, roundSnap, ledgerSnap] = await Promise.all([
+          tx.get(userRef),
+          tx.get(roundRef),
+          tx.get(ledgerRef),
+        ]);
+
+        if (!userSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+        if (!roundSnap.exists) throw new Error('ROUND_NOT_FOUND');
+
+        const round = roundSnap.data()!;
+        if (round.userId !== uid) throw new Error('FORBIDDEN');
+        if (round.status !== 'active' || ledgerSnap.exists) {
+          throw new Error('ALREADY_RESOLVED');
+        }
+        if (nowMs > Number(round.expiresAtMs || 0)) {
+          throw new Error('ROUND_EXPIRED');
+        }
+        if (nowMs - Number(round.createdAtMs || 0) < 1800) {
+          throw new Error('TOO_FAST');
+        }
+
+        const data = userSnap.data()!;
+        const todayRounds = data.candleTapDateKey === todayKey ? Number(data.candleTapRoundsToday || 0) : 0;
+        if (todayRounds >= CANDLETAP_DAILY_ROUND_LIMIT) {
+          throw new Error('DAILY_LIMIT');
+        }
+
+        const actualDirection = (round.resolvedDirection === 'down' ? 'down' : 'up') as CandleTapDirection;
+        const won = prediction === actualDirection;
+        const awardedCrt = won ? CANDLETAP_REWARD_CRT : 0;
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = won ? addCrtExact(prevBalance, CANDLETAP_REWARD_CRT) : prevBalance;
+
+        // Phase 1 READ ONLY before any writes
+        const preparedRef =
+          won && data.invitedBy
+            ? await readReferralCommissionStateTx(tx, {
+                referredUid: uid,
+                inviterUid: data.invitedBy,
+                eligibleAmount: CANDLETAP_REWARD_CRT,
+                sourceEventId: `candletap_${roundId}`,
+                qualifiesReferral: true,
+                description: '5% commission from referred miner CandleTap Market Challenge win',
+              })
+            : null;
+
+        const achMeta = won
+          ? await evaluateAchievementsTx(
+              tx,
+              uid,
+              {
+                miningActions: data.miningActions || 1,
+                tapCount: data.tapCount || 0,
+                dailyStreak: data.dailyStreak || 0,
+                distinctVisitDays: data.distinctVisitDays || 1,
+                successfulReferrals: data.successfulReferrals || 0,
+                approvedCommunityMessages: data.approvedCommunityMessages || 0,
+                tier: (data.tier as MiningTier) || 'plus2',
+                crtBalance: nextBalance,
+              },
+              existingUnlockedIds,
+              nowIso
+            )
+          : null;
+
+        // Phase 2 WRITES ONLY
+        tx.update(roundRef, {
+          status: won ? 'won' : 'lost',
+          prediction,
+          awardedCrt,
+          resolvedAt: nowIso,
+        });
+
+        const userUpdates: Record<string, unknown> = {
+          candleTapDateKey: todayKey,
+          candleTapRoundsToday: todayRounds + 1,
+          candleTapWins: Number(data.candleTapWins || 0) + (won ? 1 : 0),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        if (won && achMeta) {
+          userUpdates.crtBalance = nextBalance;
+          userUpdates.completedAchievementsCount = achMeta.unlockedCount;
+          userUpdates.verificationBadgeTier = achMeta.verificationBadgeTier;
+        }
+
+        tx.update(userRef, userUpdates);
+
+        if (won) {
+          tx.set(ledgerRef, {
+            transactionId: ledgerRef.id,
+            userId: uid,
+            eventType: 'candletap_reward',
+            amount: CANDLETAP_REWARD_CRT,
+            timestamp: nowIso,
+            sourceId: roundId,
+            status: 'approved',
+            description: `CandleTap Market Challenge Win (${prediction === 'up' ? 'Bullish UP' : 'Bearish DOWN'} · +${CANDLETAP_REWARD_CRT} CRT)`,
+            previousBalance: prevBalance,
+            newBalance: nextBalance,
+            balanceAfter: nextBalance,
+          });
+          writeReferralCommissionTx(tx, preparedRef, nowIso);
+        }
+
+        return {
+          roundId,
+          won,
+          prediction,
+          actualDirection,
+          closingCandles: Array.isArray(round.closingCandles) ? round.closingCandles : [],
+          entryPrice: Number(round.entryPrice || 0),
+          settlementPrice: Number(round.settlementPrice || 0),
+          awardedCrt,
+          crtBalance: nextBalance,
+          dailyUsed: todayRounds + 1,
+          dailyLimit: CANDLETAP_DAILY_ROUND_LIMIT,
+          resolvedAt: nowIso,
+        };
+      });
+
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ROUND_NOT_FOUND') {
+        return res.status(404).json({ error: 'ROUND_NOT_FOUND', message: 'Challenge round not found.' });
+      }
+      if (msg === 'FORBIDDEN') {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'You cannot resolve another user’s round.' });
+      }
+      if (msg === 'ALREADY_RESOLVED') {
+        return res.status(409).json({ error: 'ALREADY_RESOLVED', message: 'This challenge round has already been settled.' });
+      }
+      if (msg === 'ROUND_EXPIRED') {
+        return res.status(410).json({ error: 'ROUND_EXPIRED', message: 'This round expired. Start a fresh chart round.' });
+      }
+      if (msg === 'TOO_FAST') {
+        return res.status(400).json({
+          error: 'TOO_FAST',
+          message: 'Please observe the live candlestick setup before submitting your prediction.',
+        });
+      }
+      if (msg === 'DAILY_LIMIT') {
+        return res.status(429).json({
+          error: 'DAILY_CANDLETAP_LIMIT',
+          message: `Daily CandleTap limit (${CANDLETAP_DAILY_ROUND_LIMIT} rounds) reached.`,
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
   // 4b. Atomic Achievement Reward Claim (one-time per unlocked badge)
   app.post('/api/achievements/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
@@ -2755,77 +3125,6 @@ export function createApiApp(): Express {
       </div>
     `;
 
-    let web3FormsFailureReason = '';
-    const web3FormsKey = resolveWeb3FormsAccessKey();
-    if (web3FormsKey) {
-      try {
-        const formData = new FormData();
-        formData.append('access_key', web3FormsKey);
-        formData.append('subject', emailSubject);
-        formData.append('from_name', 'Coins Rise Support');
-        formData.append('name', senderName);
-        if (payload.replyEmail) {
-          formData.append('email', payload.replyEmail);
-          formData.append('replyto', payload.replyEmail);
-        }
-        formData.append('category', payload.category);
-        formData.append('ticket_subject', payload.subject);
-        formData.append('ticket_id', payload.ticketId);
-        formData.append('user_id', payload.uid);
-        formData.append('submitted_at', submittedFormatted);
-        formData.append('message', textBody);
-
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12_000);
-        const resp = await fetch('https://api.web3forms.com/submit', {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'curl/8.5.0',
-          },
-          body: formData,
-          signal: controller.signal,
-        }).finally(() => clearTimeout(timer));
-
-        const rawText = await resp.text().catch(() => '');
-        let parsed: any = null;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {
-          parsed = null;
-        }
-
-        if (resp.ok && parsed?.success === true) {
-          return { delivered: true, status: 'sent' };
-        }
-
-        const isCloudflareChallenge =
-          resp.status === 403 &&
-          (rawText.includes('__cf_chl_opt') || rawText.includes('Just a moment') || !parsed);
-        const rawMsg =
-          typeof parsed?.message === 'string' && parsed.message.trim() ? parsed.message.trim() : '';
-        const sanitizedMsg = rawMsg.replace(web3FormsKey, '[redacted]');
-        const isPlanRestriction =
-          resp.status === 403 && /client side|pro plan is required/i.test(sanitizedMsg);
-        web3FormsFailureReason = isPlanRestriction
-          ? 'Your ticket was saved, but Web3Forms blocks server-side delivery on Free plans. Configure Gmail SMTP (SMTP_USER / SMTP_PASS), Resend, or Web3Forms Pro to deliver emails from the server.'
-          : isCloudflareChallenge
-            ? 'The Web3Forms email gateway rejected the server request (HTTP 403). Please try again or use Gmail SMTP / Web3Forms Pro.'
-            : sanitizedMsg
-              ? sanitizedMsg
-              : `Email delivery failed (HTTP ${resp.status}).`;
-        console.warn(
-          'Support ticket Web3Forms delivery blocked:',
-          resp.status,
-          isCloudflareChallenge ? 'Cloudflare 403' : sanitizedMsg || 'unknown'
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Connection error';
-        console.warn('Support ticket Web3Forms request error:', msg);
-        web3FormsFailureReason = 'Could not reach the Web3Forms email service. Please try again.';
-      }
-    }
-
     const smtpUser = process.env.SMTP_USER?.trim() || '';
     const smtpPass = process.env.SMTP_PASS?.trim() || '';
     const smtpHost = process.env.SMTP_HOST?.trim() || (smtpUser ? 'smtp.gmail.com' : '');
@@ -2889,16 +3188,25 @@ export function createApiApp(): Express {
       }
     }
 
-    if (web3FormsFailureReason) {
-      return { delivered: false, status: 'failed', reason: web3FormsFailureReason };
-    }
-
     return {
       delivered: false,
       status: 'not_configured',
-      reason: 'Support email service is not configured yet in server Secrets.',
+      reason: 'Server SMTP/Resend transport is not configured; browser Web3Forms handles delivery.',
     };
   }
+
+  // Public Web3Forms client-side Access Key lookup (Web3Forms access keys are designed for browser usage)
+  app.get('/api/support/web3forms-config', requireAuth, (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`support_cfg:${uid}`, 30, 60_000)) {
+      return res.status(429).json({ error: 'RATE_LIMITED', message: 'Too many requests.' });
+    }
+    const accessKey = resolveWeb3FormsAccessKey();
+    return res.json({
+      configured: Boolean(accessKey),
+      accessKey,
+    });
+  });
 
   app.post('/api/support/ticket', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
@@ -2908,6 +3216,20 @@ export function createApiApp(): Express {
         message: 'Too many support requests submitted recently. Please wait briefly before trying again.',
       });
     }
+
+    // Hidden honeypot spam guard
+    const botcheckRaw = req.body?.botcheck;
+    const botcheckTriggered =
+      typeof botcheckRaw === 'boolean'
+        ? botcheckRaw
+        : typeof botcheckRaw === 'string' && botcheckRaw.trim().length > 0 && botcheckRaw.trim().toLowerCase() !== 'false';
+    if (botcheckTriggered) {
+      return res.status(400).json({
+        error: 'SPAM_DETECTED',
+        message: 'Request blocked by spam protection.',
+      });
+    }
+
     const fullName = sanitizeText(req.body?.fullName, 80);
     const replyEmail = sanitizeText(req.body?.email, 160).toLowerCase();
     const subject = sanitizeText(req.body?.subject, 120);
@@ -2938,7 +3260,7 @@ export function createApiApp(): Express {
     if (prevTicket && prevTicket.fingerprint === fingerprint && Date.now() - prevTicket.ts < 120_000) {
       return res.status(409).json({
         error: 'DUPLICATE_REQUEST',
-        message: 'This identical support message was just sent. Please check Your Tickets or wait a moment.',
+        message: 'This identical support message was just saved. Please check Your Tickets or wait a moment.',
       });
     }
 
@@ -2988,6 +3310,23 @@ export function createApiApp(): Express {
         createdAt: nowIso,
       });
 
+      recentSupportTickets.set(uid, { fingerprint, ts: Date.now() });
+
+      const web3FormsKey = resolveWeb3FormsAccessKey();
+      if (web3FormsKey) {
+        return res.json({
+          ticketId: ref.id,
+          status: 'open',
+          createdAt: nowIso,
+          emailDelivered: false,
+          emailDeliveryStatus: 'pending',
+          deliveryMode: 'web3forms_client',
+          web3formsConfigured: true,
+          web3formsAccessKey: web3FormsKey,
+        });
+      }
+
+      // Optional server SMTP / Resend fallback only when no Web3Forms key is configured
       const emailResult = await sendSupportTicketEmail({
         ticketId: ref.id,
         fullName,
@@ -3012,7 +3351,7 @@ export function createApiApp(): Express {
         return res.status(isNotConfigured ? 503 : 502).json({
           error: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
           message: isNotConfigured
-            ? 'Your message could not be delivered right now because the server email service is not configured yet. Please check your Secrets configuration.'
+            ? 'Your ticket was saved, but the email service access key is not configured yet.'
             : `We could not send your message right now. ${emailResult.reason || 'Please try again shortly.'}`,
           ticketId: ref.id,
           status: 'open',
@@ -3022,14 +3361,70 @@ export function createApiApp(): Express {
         });
       }
 
-      recentSupportTickets.set(uid, { fingerprint, ts: Date.now() });
-
       return res.json({
         ticketId: ref.id,
         status: 'open',
         createdAt: nowIso,
         emailDelivered: true,
         emailDeliveryStatus: 'sent',
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // Update ticket email delivery status after browser Web3Forms submission completes
+  app.post('/api/support/ticket/:id/delivery-status', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const ticketId = sanitizeText(req.params.id, 128);
+    if (!ticketId || !/^[a-zA-Z0-9_-]{1,128}$/.test(ticketId)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid ticket ID.' });
+    }
+    if (!checkRateLimit(`support_status:${uid}`, 15, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many status updates. Please wait a moment.',
+      });
+    }
+
+    const delivered = req.body?.delivered === true;
+    const rawError = sanitizeText(req.body?.errorMessage, 300);
+    const web3FormsKey = resolveWeb3FormsAccessKey();
+    const safeReason = web3FormsKey && rawError ? rawError.split(web3FormsKey).join('[redacted]') : rawError;
+    const nowIso = new Date().toISOString();
+
+    try {
+      const ticketRef = adminDb.doc(`supportTickets/${ticketId}`);
+      const ticketSnap = await ticketRef.get();
+      if (!ticketSnap.exists) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: 'Support ticket not found.' });
+      }
+      const data = ticketSnap.data()!;
+      if (data.userId !== uid) {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'You can only update your own tickets.' });
+      }
+
+      if (data.emailDelivered === true) {
+        return res.json({
+          ticketId,
+          status: data.status || 'open',
+          emailDelivered: true,
+          emailDeliveryStatus: 'sent',
+        });
+      }
+
+      await ticketRef.update({
+        emailDelivered: delivered,
+        emailDeliveryStatus: delivered ? 'sent' : 'failed',
+        emailLastAttemptAt: nowIso,
+        ...(delivered ? { emailDeliveredAt: nowIso, emailFailureReason: '' } : { emailFailureReason: safeReason || 'delivery_failed' }),
+      });
+
+      return res.json({
+        ticketId,
+        status: data.status || 'open',
+        emailDelivered: delivered,
+        emailDeliveryStatus: delivered ? 'sent' : 'failed',
       });
     } catch (err) {
       return handleFirestoreAdminError(err, res);
@@ -3067,6 +3462,27 @@ export function createApiApp(): Express {
         });
       }
 
+      const web3FormsKey = resolveWeb3FormsAccessKey();
+      if (web3FormsKey) {
+        return res.json({
+          ticketId,
+          status: data.status || 'open',
+          emailDelivered: false,
+          emailDeliveryStatus: data.emailDeliveryStatus || 'pending',
+          deliveryMode: 'web3forms_client',
+          web3formsAccessKey: web3FormsKey,
+          ticket: {
+            id: ticketId,
+            fullName: sanitizeText(data.fullName, 80) || sanitizeText(data.displayName, 48) || `Miner ${uid.slice(0, 6).toUpperCase()}`,
+            replyEmail: sanitizeText(data.replyEmail, 160),
+            subject: sanitizeText(data.subject, 120),
+            category: sanitizeText(data.category, 80) || 'General Questions',
+            message: sanitizeText(data.message, 3000),
+            createdAt: String(data.createdAt || new Date().toISOString()),
+          },
+        });
+      }
+
       const userSnap = await adminDb.doc(`users/${uid}`).get();
       const userData = userSnap.exists ? userSnap.data() : undefined;
       const emailResult = await sendSupportTicketEmail({
@@ -3093,7 +3509,7 @@ export function createApiApp(): Express {
         return res.status(isNotConfigured ? 503 : 502).json({
           error: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
           message: isNotConfigured
-            ? 'Email delivery is still waiting for the server email service secret to be configured.'
+            ? 'Email delivery is still waiting for the email service access key to be configured.'
             : `Email delivery retry failed. ${emailResult.reason || 'Your ticket remains safely saved.'}`,
           ticketId,
           status: data.status || 'open',

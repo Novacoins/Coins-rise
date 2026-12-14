@@ -1308,6 +1308,7 @@ export const HistoryPage: React.FC = () => {
               { id: 'tap_reward', label: 'Tap (+5 CRT)' },
               { id: 'auto_mining', label: 'Auto Mining' },
               { id: 'daily_reward', label: 'Daily Reward' },
+              { id: 'candletap_reward', label: 'CandleTap (+5 CRT)' },
               { id: 'achievement_reward', label: 'Achievements' },
               { id: 'referral_commission', label: '5% Referral' },
               { id: 'task_reward', label: 'Tasks' },

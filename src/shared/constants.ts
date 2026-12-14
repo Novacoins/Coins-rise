@@ -5,6 +5,7 @@ export type PageRoute =
   | 'profile'
   | 'history'
   | 'daily-reward'
+  | 'candletap'
   | 'achievement'
   | 'tasks'
   | 'mining-boost'
@@ -85,6 +86,30 @@ export const MAX_COMMUNITY_IMAGES_PER_DAY = 3;
 export const CURRENT_TOUR_VERSION = '2.0';
 export const DAILY_RESET_TIMEZONE = 'Africa/Lagos';
 export const DEFAULT_PUBLIC_SITE_URL = 'https://coins-rise.web.app';
+export const CANDLETAP_REWARD_CRT = 5;
+export const CANDLETAP_DAILY_ROUND_LIMIT = 25;
+export const CANDLETAP_OBSERVE_MS = 2200;
+
+export type CandleTapDirection = 'up' | 'down';
+
+export interface CandleBar {
+  timeLabel: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface CandleTapRoundSummary {
+  roundId: string;
+  status: 'won' | 'lost';
+  prediction: CandleTapDirection;
+  actualDirection: CandleTapDirection;
+  awardedCrt: number;
+  entryPrice: number;
+  settlementPrice: number;
+  resolvedAt: string;
+}
 
 export function isPrivatePreviewHost(urlOrHost: string): boolean {
   const lower = String(urlOrHost || '').toLowerCase();
