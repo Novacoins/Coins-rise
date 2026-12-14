@@ -21,11 +21,12 @@ import {
   testFirestoreConnection,
 } from '../lib/firebase';
 import {
-  addCrtExact,
   computeServerAuthoritativeSettlement,
   CURRENT_TOUR_VERSION,
   DAILY_RESET_TIMEZONE,
   DEFAULT_PUBLIC_SITE_URL,
+  formatScaledUnits,
+  fromScaledUnits,
   GenderValue,
   getAfricaLagosDateKey,
   getDailyRewardForDay,
@@ -35,7 +36,8 @@ import {
   PageRoute,
   PLUS_5_THRESHOLD_MS,
   resolveApiUrl,
-  TIER_CONFIG,
+  THIRD_PARTY_WIDGET_CONSENT_KEY,
+  toScaledUnits,
   VerificationBadgeTier,
 } from '../shared/constants';
 
@@ -115,6 +117,8 @@ interface CoinsRiseContextValue {
   firebaseUser: User | null;
   user: UserProfileData | null;
   liveCrtBalance: number;
+  liveCrtUnits: bigint;
+  liveCrtFormatted9: string;
   platformConfig: PlatformConfigData;
   integrations: IntegrationStatus;
   isAdmin: boolean;
@@ -131,6 +135,8 @@ interface CoinsRiseContextValue {
   setTourOpen: (open: boolean) => void;
   plus5ModalOpen: boolean;
   setPlus5ModalOpen: (open: boolean) => void;
+  thirdPartyWidgetsConsent: boolean;
+  setThirdPartyWidgetsConsent: (allowed: boolean) => void;
   toasts: ToastNotice[];
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
   apiFetch: <T = any>(path: string, init?: RequestInit) => Promise<T>;
@@ -172,8 +178,13 @@ const PENDING_REF_STORAGE_KEY = 'coinsrise_pending_ref';
 function captureUrlReferralParam(): string {
   if (typeof window === 'undefined') return '';
   try {
-    const raw = new URLSearchParams(window.location.search).get('ref');
-    const clean = (raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
+    const searchRef = new URLSearchParams(window.location.search).get('ref');
+    let raw = searchRef || '';
+    if (!raw && window.location.hash && window.location.hash.includes('ref=')) {
+      const hashQuery = window.location.hash.split('?')[1] || window.location.hash.replace(/^#/, '');
+      raw = new URLSearchParams(hashQuery).get('ref') || '';
+    }
+    const clean = raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 24);
     if (clean.length >= 4) {
       localStorage.setItem(PENDING_REF_STORAGE_KEY, clean);
       return clean;
@@ -200,6 +211,14 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [menuOpen, setMenuOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [plus5ModalOpen, setPlus5ModalOpen] = useState(false);
+  const [thirdPartyWidgetsConsent, setThirdPartyWidgetsConsentState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(THIRD_PARTY_WIDGET_CONSENT_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [notifications, setNotifications] = useState<
     Array<{ id: string; title: string; body: string; read: boolean; createdAt: string }>
@@ -209,6 +228,15 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const sessionInitializedRef = useRef(false);
   const lastSettleAttemptRef = useRef(0);
   const lastInitRetryRef = useRef(0);
+
+  const setThirdPartyWidgetsConsent = useCallback((allowed: boolean) => {
+    setThirdPartyWidgetsConsentState(allowed);
+    try {
+      localStorage.setItem(THIRD_PARTY_WIDGET_CONSENT_KEY, allowed ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const notify = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -667,10 +695,12 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [effectiveNowMs]
   );
 
-  // Smooth live balance interpolation using piecewise tier rate & integer-scaled arithmetic
-  const liveCrtBalance = useMemo(() => {
-    if (!user) return 0;
-    const base = user.crtBalance || 0;
+  // Smooth live balance interpolation using piecewise tier rate & exact BigInt scaled arithmetic
+  const { liveCrtUnits, liveCrtBalance, liveCrtFormatted9 } = useMemo(() => {
+    if (!user) {
+      return { liveCrtUnits: 0n, liveCrtBalance: 0, liveCrtFormatted9: '0.000000000' };
+    }
+    const baseUnits = toScaledUnits(user.crtBalance || 0);
     const miningStartedMs = Date.parse(user.miningStartedAt || user.createdAt || '') || effectiveNowMs;
     const lastMs = Date.parse(user.lastSettledAt || user.createdAt || '') || effectiveNowMs;
     const settlement = computeServerAuthoritativeSettlement({
@@ -680,7 +710,12 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       plus5UnlockedAtMs: user.plus5UnlockedAt ? Date.parse(user.plus5UnlockedAt) : null,
       nowMs: effectiveNowMs,
     });
-    return addCrtExact(base, settlement.accruedCrt);
+    const totalUnits = baseUnits + settlement.accruedUnits;
+    return {
+      liveCrtUnits: totalUnits,
+      liveCrtBalance: fromScaledUnits(totalUnits),
+      liveCrtFormatted9: formatScaledUnits(totalUnits, 9),
+    };
   }, [user, effectiveNowMs]);
 
   const { daysRemainingToPlus5, plus5RemainingLabel, plus5ProgressPct } = useMemo(() => {
@@ -730,6 +765,8 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     firebaseUser,
     user,
     liveCrtBalance,
+    liveCrtUnits,
+    liveCrtFormatted9,
     platformConfig,
     integrations,
     isAdmin,
@@ -746,6 +783,8 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setTourOpen,
     plus5ModalOpen,
     setPlus5ModalOpen,
+    thirdPartyWidgetsConsent,
+    setThirdPartyWidgetsConsent,
     toasts,
     notify,
     apiFetch,

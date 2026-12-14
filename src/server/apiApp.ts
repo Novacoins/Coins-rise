@@ -11,9 +11,13 @@ import {
   buildMiningProgression,
   CANDLETAP_DAILY_ROUND_LIMIT,
   CANDLETAP_OBSERVE_MS,
+  CANDLETAP_PAIRS,
   CANDLETAP_REWARD_CRT,
+  CANDLETAP_SETTLE_WINDOW_MS,
   CandleBar,
+  CandleTapColor,
   CandleTapDirection,
+  CandleTapPairConfig,
   computeServerAuthoritativeSettlement,
   DAILY_RESET_TIMEZONE,
   DAILY_TAP_LIMIT,
@@ -42,7 +46,7 @@ export const FIREBASE_PROJECT_ID =
   process.env.FIREBASE_PROJECT_ID?.trim() || 'coins-rise';
 export const STORAGE_BUCKET =
   process.env.FIREBASE_STORAGE_BUCKET?.trim() || 'coins-rise.firebasestorage.app';
-const MIN_AUTO_MINING_QUALIFY_CRT = 0.000000015; // >= 5 seconds active Plus 2 mining
+const MIN_AUTO_MINING_QUALIFY_CRT = 0.000000010; // >= 5 seconds active Plus 2 mining (0.000000002/sec)
 
 let firebaseCredentialMode: 'service-account' | 'adc' | 'error' = 'adc';
 let firebaseCredentialNotice = '';
@@ -126,6 +130,33 @@ interface CachedMarket {
   assets: any[];
 }
 let marketCache: CachedMarket | null = null;
+const coinbaseCandlesCache = new Map<string, { fetchedAt: number; candles: CandleBar[] }>();
+const coinbaseSpotCache = new Map<string, { fetchedAt: number; price: number }>();
+const coingeckoOhlcCache = new Map<string, { fetchedAt: number; candles: CandleBar[] }>();
+
+function resolveCandleTapPair(coinIdRaw?: unknown): CandleTapPairConfig {
+  const clean = typeof coinIdRaw === 'string' ? coinIdRaw.trim().toLowerCase() : '';
+  return CANDLETAP_PAIRS.find((p) => p.id === clean) || CANDLETAP_PAIRS[0];
+}
+
+function computePollLifecycleStatus(
+  pollData: Record<string, any>,
+  nowMs: number
+): 'upcoming' | 'active' | 'closed' {
+  const closesMs = pollData.closesAt ? Date.parse(String(pollData.closesAt)) : null;
+  if (
+    !pollData.active ||
+    pollData.status === 'closed' ||
+    (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs)
+  ) {
+    return 'closed';
+  }
+  const opensMs = pollData.opensAt ? Date.parse(String(pollData.opensAt)) : null;
+  if (opensMs !== null && Number.isFinite(opensMs) && nowMs < opensMs) {
+    return 'upcoming';
+  }
+  return 'active';
+}
 
 function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
@@ -1449,82 +1480,406 @@ export function createApiApp(): Express {
     }
   });
 
-  function generateCandleTapMarketRound(): {
-    seedCandles: CandleBar[];
-    closingCandles: CandleBar[];
-    entryPrice: number;
-    settlementPrice: number;
-    resolvedDirection: CandleTapDirection;
-  } {
-    const round2 = (n: number) => Math.round(n * 100) / 100;
-    const randFloat = (min: number, max: number) => {
-      const unit = crypto.randomInt(0, 10_000) / 10_000;
-      return min + unit * (max - min);
-    };
-
-    let price = round2(68120 + crypto.randomInt(0, 1450));
-    const nowMin = Math.floor(Date.now() / 60_000);
-    const formatMinute = (offsetBars: number) => {
-      const dt = new Date((nowMin + offsetBars) * 60_000);
-      return `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}`;
-    };
-
-    const seedCandles: CandleBar[] = [];
-    for (let i = 0; i < 18; i++) {
-      const open = round2(price);
-      const drift = randFloat(-78, 82);
-      const close = round2(Math.max(50_000, open + drift));
-      const wickUp = randFloat(12, 48);
-      const wickDown = randFloat(12, 48);
-      const high = round2(Math.max(open, close) + wickUp);
-      const low = round2(Math.min(open, close) - wickDown);
-      seedCandles.push({
-        timeLabel: formatMinute(i - 18),
-        open,
-        high,
-        low,
-        close,
-      });
-      price = close;
-    }
-
-    const entryPrice = round2(price);
-    const resolvedDirection: CandleTapDirection = crypto.randomInt(0, 2) === 0 ? 'up' : 'down';
-    const dirSign = resolvedDirection === 'up' ? 1 : -1;
-
-    const closingCandles: CandleBar[] = [];
-    const steps = [0.22, -0.14, 0.36, 0.42, 0.58];
-    for (let i = 0; i < steps.length; i++) {
-      const open = round2(price);
-      const impulse = dirSign * randFloat(42, 95) * steps[i] + randFloat(-14, 14);
-      let close = round2(open + impulse);
-      if (i === steps.length - 1) {
-        const minGap = 45;
-        if (resolvedDirection === 'up' && close <= entryPrice + minGap) {
-          close = round2(entryPrice + minGap + randFloat(18, 64));
-        } else if (resolvedDirection === 'down' && close >= entryPrice - minGap) {
-          close = round2(entryPrice - minGap - randFloat(18, 64));
-        }
-      }
-      const wickUp = randFloat(10, 42);
-      const wickDown = randFloat(10, 42);
-      const high = round2(Math.max(open, close) + wickUp);
-      const low = round2(Math.min(open, close) - wickDown);
-      closingCandles.push({
-        timeLabel: formatMinute(i),
-        open,
-        high,
-        low,
-        close,
-      });
-      price = close;
-    }
-
-    const settlementPrice = round2(price);
-    return { seedCandles, closingCandles, entryPrice, settlementPrice, resolvedDirection };
+  function roundMarketPrice(price: number, decimals: number): number {
+    const factor = 10 ** decimals;
+    return Math.round(price * factor) / factor;
   }
 
-  // 4a-ct. CandleTap Market Challenge status & resolved round history (never exposes unresolved round direction)
+  function formatUtcMinuteLabel(ms: number): string {
+    const dt = new Date(ms);
+    return `${String(dt.getUTCHours()).padStart(2, '0')}:${String(dt.getUTCMinutes()).padStart(2, '0')}`;
+  }
+
+  async function fetchCoinGeckoStatsForPair(pair: CandleTapPairConfig): Promise<{
+    price: number | null;
+    change24h: number | null;
+    updatedAt: string;
+  }> {
+    const nowMs = Date.now();
+    if (marketCache && nowMs - marketCache.fetchedAt < 60_000) {
+      const hit = marketCache.assets.find((a: any) => a?.id === pair.id);
+      if (hit && Number.isFinite(Number(hit.current_price))) {
+        return {
+          price: roundMarketPrice(Number(hit.current_price), pair.priceDecimals),
+          change24h: Number.isFinite(Number(hit.price_change_percentage_24h))
+            ? Math.round(Number(hit.price_change_percentage_24h) * 100) / 100
+            : null,
+          updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+        };
+      }
+    }
+
+    const apiKey = process.env.COINGECKO_API_KEY?.trim();
+    if (!apiKey) {
+      return { price: null, change24h: null, updatedAt: new Date(nowMs).toISOString() };
+    }
+
+    try {
+      const ids = MARKET_ASSET_IDS.join(',');
+      const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
+        ids
+      )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      let resp = await fetch(url, {
+        headers: { accept: 'application/json', 'x-cg-demo-api-key': apiKey },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+
+      if (!resp.ok && (resp.status === 401 || resp.status === 403 || resp.status === 400)) {
+        const proUrl = `https://pro-api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
+          ids
+        )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
+        resp = await fetch(proUrl, {
+          headers: { accept: 'application/json', 'x-cg-pro-api-key': apiKey },
+        });
+      }
+
+      if (resp.ok) {
+        const assets = (await resp.json()) as any[];
+        if (Array.isArray(assets) && assets.length > 0) {
+          marketCache = { fetchedAt: Date.now(), assets };
+          const hit = assets.find((a: any) => a?.id === pair.id);
+          if (hit && Number.isFinite(Number(hit.current_price))) {
+            return {
+              price: roundMarketPrice(Number(hit.current_price), pair.priceDecimals),
+              change24h: Number.isFinite(Number(hit.price_change_percentage_24h))
+                ? Math.round(Number(hit.price_change_percentage_24h) * 100) / 100
+                : null,
+              updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall back below if stale marketCache exists
+    }
+
+    if (marketCache?.assets?.length) {
+      const hit = marketCache.assets.find((a: any) => a?.id === pair.id);
+      if (hit && Number.isFinite(Number(hit.current_price))) {
+        return {
+          price: roundMarketPrice(Number(hit.current_price), pair.priceDecimals),
+          change24h: Number.isFinite(Number(hit.price_change_percentage_24h))
+            ? Math.round(Number(hit.price_change_percentage_24h) * 100) / 100
+            : null,
+          updatedAt: new Date(marketCache.fetchedAt).toISOString(),
+        };
+      }
+    }
+
+    return { price: null, change24h: null, updatedAt: new Date(nowMs).toISOString() };
+  }
+
+  async function fetchCoinbaseSpotPrice(
+    pair: CandleTapPairConfig,
+    forceFresh = false
+  ): Promise<{ price: number; fetchedAt: number } | null> {
+    const cached = coinbaseSpotCache.get(pair.coinbaseProduct);
+    if (!forceFresh && cached && Date.now() - cached.fetchedAt < 1200) {
+      return cached;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const url = `https://api.coinbase.com/v2/prices/${encodeURIComponent(pair.coinbaseProduct)}/spot`;
+      const resp = await fetch(url, {
+        headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+      if (!resp.ok) return null;
+      const json = (await resp.json()) as any;
+      const rawAmount = Number(json?.data?.amount);
+      if (!Number.isFinite(rawAmount) || rawAmount <= 0) return null;
+      const price = roundMarketPrice(rawAmount, pair.priceDecimals);
+      const entry = { fetchedAt: Date.now(), price };
+      coinbaseSpotCache.set(pair.coinbaseProduct, entry);
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchCoinbaseOhlcCandles(pair: CandleTapPairConfig): Promise<CandleBar[] | null> {
+    const cached = coinbaseCandlesCache.get(pair.coinbaseProduct);
+    if (cached && Date.now() - cached.fetchedAt < 10_000) {
+      return cached.candles;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const url = `https://api.exchange.coinbase.com/products/${encodeURIComponent(
+        pair.coinbaseProduct
+      )}/candles?granularity=60`;
+      const resp = await fetch(url, {
+        headers: {
+          accept: 'application/json',
+          'user-agent': 'CoinsRisePlatform/1.0',
+        },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+      if (!resp.ok) return null;
+      const rows = (await resp.json()) as any[];
+      if (!Array.isArray(rows) || rows.length < 6) return null;
+
+      // Coinbase candles rows: [timeSec, low, high, open, close, volume] descending
+      const recent = rows
+        .slice(0, 20)
+        .filter((r) => Array.isArray(r) && r.length >= 5)
+        .sort((a, b) => Number(a[0]) - Number(b[0]));
+      if (recent.length < 6) return null;
+
+      const candles: CandleBar[] = recent.slice(-18).map((r) => ({
+        timeLabel: formatUtcMinuteLabel(Number(r[0]) * 1000),
+        low: roundMarketPrice(Number(r[1]), pair.priceDecimals),
+        high: roundMarketPrice(Number(r[2]), pair.priceDecimals),
+        open: roundMarketPrice(Number(r[3]), pair.priceDecimals),
+        close: roundMarketPrice(Number(r[4]), pair.priceDecimals),
+      }));
+
+      coinbaseCandlesCache.set(pair.coinbaseProduct, { fetchedAt: Date.now(), candles });
+      return candles;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchCoinGeckoOhlcCandles(pair: CandleTapPairConfig): Promise<CandleBar[] | null> {
+    const cached = coingeckoOhlcCache.get(pair.id);
+    if (cached && Date.now() - cached.fetchedAt < 45_000) {
+      return cached.candles;
+    }
+    const apiKey = process.env.COINGECKO_API_KEY?.trim();
+    if (!apiKey) return null;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const url = `https://api.coingecko.com/api/v3/coins/${encodeURIComponent(
+        pair.id
+      )}/ohlc?vs_currency=usd&days=1`;
+      const resp = await fetch(url, {
+        headers: { accept: 'application/json', 'x-cg-demo-api-key': apiKey },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+      if (!resp.ok) return null;
+      const rows = (await resp.json()) as any[];
+      if (!Array.isArray(rows) || rows.length < 6) return null;
+
+      const candles: CandleBar[] = rows.slice(-18).map((r) => ({
+        timeLabel: formatUtcMinuteLabel(Number(r[0])),
+        open: roundMarketPrice(Number(r[1]), pair.priceDecimals),
+        high: roundMarketPrice(Number(r[2]), pair.priceDecimals),
+        low: roundMarketPrice(Number(r[3]), pair.priceDecimals),
+        close: roundMarketPrice(Number(r[4]), pair.priceDecimals),
+      }));
+      coingeckoOhlcCache.set(pair.id, { fetchedAt: Date.now(), candles });
+      return candles;
+    } catch {
+      return null;
+    }
+  }
+
+  async function getCandleTapFreshQuote(
+    pair: CandleTapPairConfig,
+    forceFresh = true
+  ): Promise<{
+    price: number;
+    change24h: number | null;
+    updatedAt: string;
+    dataSource: string;
+  }> {
+    const [spot, cgStats] = await Promise.all([
+      fetchCoinbaseSpotPrice(pair, forceFresh),
+      fetchCoinGeckoStatsForPair(pair),
+    ]);
+
+    if (spot && Number.isFinite(spot.price) && spot.price > 0) {
+      return {
+        price: spot.price,
+        change24h: cgStats.change24h,
+        updatedAt: new Date(spot.fetchedAt).toISOString(),
+        dataSource: cgStats.change24h !== null ? 'Coinbase Live + CoinGecko' : 'Coinbase Live Spot',
+      };
+    }
+
+    if (cgStats.price !== null && cgStats.price > 0) {
+      return {
+        price: cgStats.price,
+        change24h: cgStats.change24h,
+        updatedAt: cgStats.updatedAt,
+        dataSource: 'CoinGecko Live Market',
+      };
+    }
+
+    throw new Error('MARKET_DATA_UNAVAILABLE');
+  }
+
+  async function getCandleTapLiveMarket(pair: CandleTapPairConfig): Promise<{
+    candles: CandleBar[];
+    referencePrice: number;
+    change24h: number | null;
+    updatedAt: string;
+    dataSource: string;
+  }> {
+    const [cbCandles, cgCandles, quote] = await Promise.all([
+      fetchCoinbaseOhlcCandles(pair),
+      fetchCoinGeckoOhlcCandles(pair),
+      getCandleTapFreshQuote(pair, false).catch(() => null),
+    ]);
+
+    let candles = cbCandles || cgCandles;
+    let dataSource = cbCandles ? 'Coinbase Live 1m + CoinGecko' : 'CoinGecko OHLC';
+
+    if (!candles || candles.length === 0) {
+      throw new Error('MARKET_DATA_UNAVAILABLE');
+    }
+
+    const referencePrice =
+      quote && quote.price > 0
+        ? quote.price
+        : roundMarketPrice(candles[candles.length - 1].close, pair.priceDecimals);
+
+    if (quote && quote.price > 0) {
+      const cloned = candles.map((c) => ({ ...c }));
+      const last = cloned[cloned.length - 1];
+      last.close = quote.price;
+      last.high = roundMarketPrice(Math.max(last.high, quote.price), pair.priceDecimals);
+      last.low = roundMarketPrice(Math.min(last.low, quote.price), pair.priceDecimals);
+      candles = cloned;
+      if (cbCandles) {
+        dataSource = quote.dataSource;
+      }
+    }
+
+    return {
+      candles,
+      referencePrice,
+      change24h: quote?.change24h ?? null,
+      updatedAt: quote?.updatedAt || new Date().toISOString(),
+      dataSource,
+    };
+  }
+
+  function buildHighestCandleChallengeRound(
+    seedCandles: CandleBar[],
+    referencePrice: number,
+    pair: CandleTapPairConfig
+  ): {
+    candles: CandleBar[];
+    lockedHighestColor: CandleTapColor;
+    lockedHighestIndex: number;
+    lockedPeakPrice: number;
+  } {
+    let seedMin = Infinity;
+    let seedMax = -Infinity;
+    for (const c of seedCandles) {
+      if (Number.isFinite(c.low) && c.low < seedMin) seedMin = c.low;
+      if (Number.isFinite(c.high) && c.high > seedMax) seedMax = c.high;
+    }
+    const seedSpread =
+      Number.isFinite(seedMin) && Number.isFinite(seedMax) && seedMax > seedMin
+        ? seedMax - seedMin
+        : referencePrice * 0.004;
+    const baseAmplitude = Math.max(
+      referencePrice * 0.0022,
+      seedSpread * 0.55,
+      10 ** -pair.priceDecimals * 35
+    );
+
+    const colors: CandleTapColor[] = ['green', 'red', 'gold'];
+    const lockedHighestColor = colors[crypto.randomInt(colors.length)];
+    const otherColors = colors.filter((c) => c !== lockedHighestColor);
+
+    const totalBars = 16;
+    const activeStart = 10;
+    const lockedHighestIndex = activeStart + crypto.randomInt(5); // indices 10..14
+
+    // Reserve two competing runner-up slots in the active zone for the other two colours
+    const availableActiveSlots: number[] = [];
+    for (let i = activeStart; i < totalBars; i++) {
+      if (i !== lockedHighestIndex) availableActiveSlots.push(i);
+    }
+    const runnerSlotA = availableActiveSlots[crypto.randomInt(availableActiveSlots.length)];
+    const remainingSlots = availableActiveSlots.filter((idx) => idx !== runnerSlotA);
+    const runnerSlotB = remainingSlots[crypto.randomInt(remainingSlots.length)];
+
+    const nowMs = Date.now();
+    const peakPrice = roundMarketPrice(referencePrice + baseAmplitude * 1.12, pair.priceDecimals);
+    const floorBase = Math.max(10 ** -pair.priceDecimals, referencePrice - baseAmplitude * 0.72);
+    const totalRise = Math.max(10 ** -pair.priceDecimals * 20, peakPrice - floorBase);
+
+    const candles: CandleBar[] = [];
+    for (let i = 0; i < totalBars; i++) {
+      let barColor: CandleTapColor;
+      let peakRatio: number;
+
+      if (i === lockedHighestIndex) {
+        barColor = lockedHighestColor;
+        peakRatio = 1.0;
+      } else if (i === runnerSlotA) {
+        barColor = otherColors[0];
+        peakRatio = 0.85 + crypto.randomInt(7) / 100; // 0.85..0.91
+      } else if (i === runnerSlotB) {
+        barColor = otherColors[1];
+        peakRatio = 0.84 + crypto.randomInt(8) / 100; // 0.84..0.91
+      } else {
+        barColor = colors[(i + crypto.randomInt(3)) % colors.length];
+        const minR = i >= activeStart ? 0.44 : 0.34;
+        const span = i >= activeStart ? 36 : 42;
+        peakRatio = minR + crypto.randomInt(span) / 100;
+      }
+
+      const barHigh = roundMarketPrice(floorBase + totalRise * peakRatio, pair.priceDecimals);
+      const bodyHeight = totalRise * (0.24 + crypto.randomInt(18) / 100);
+      const upperWick = totalRise * (i === lockedHighestIndex ? 0.08 : 0.07 + crypto.randomInt(7) / 100);
+      const lowerWick = totalRise * (0.06 + crypto.randomInt(7) / 100);
+
+      const bodyTop = barHigh - upperWick;
+      const bodyBottom = Math.max(floorBase + totalRise * 0.06, bodyTop - bodyHeight);
+      const barLow = Math.max(floorBase, roundMarketPrice(bodyBottom - lowerWick, pair.priceDecimals));
+
+      const open = roundMarketPrice(
+        barColor === 'red' ? bodyTop : bodyBottom,
+        pair.priceDecimals
+      );
+      const close = roundMarketPrice(
+        barColor === 'red' ? bodyBottom : bodyTop,
+        pair.priceDecimals
+      );
+
+      candles.push({
+        id: `c_${nowMs.toString(36)}_${i}`,
+        timeLabel: formatUtcMinuteLabel(nowMs - (totalBars - 1 - i) * 60_000),
+        open,
+        high: Math.max(barHigh, open, close),
+        low: Math.min(barLow, open, close),
+        close,
+        color: barColor,
+      });
+    }
+
+    // Guarantee lockedHighestIndex strictly holds the maximum high price on the entire chart
+    const maxNonPeakHigh = candles.reduce(
+      (maxH, c, idx) => (idx === lockedHighestIndex ? maxH : Math.max(maxH, c.high)),
+      0
+    );
+    const minLead = Math.max(10 ** -pair.priceDecimals * 3, totalRise * 0.08);
+    if (candles[lockedHighestIndex].high <= maxNonPeakHigh + minLead * 0.5) {
+      candles[lockedHighestIndex].high = roundMarketPrice(maxNonPeakHigh + minLead, pair.priceDecimals);
+    }
+
+    return {
+      candles,
+      lockedHighestColor,
+      lockedHighestIndex,
+      lockedPeakPrice: candles[lockedHighestIndex].high,
+    };
+  }
+
+  // 4a-ct. CandleTap Market Challenge status & resolved round history
   app.get('/api/candletap/status', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
     const todayKey = getAfricaLagosDateKey();
@@ -1541,18 +1896,28 @@ export function createApiApp(): Express {
       const dailyUsed = data.candleTapDateKey === todayKey ? Number(data.candleTapRoundsToday || 0) : 0;
       const recentRounds = roundsSnap.docs
         .map((d) => d.data())
-        .filter((r) => r.status === 'won' || r.status === 'lost')
+        .filter((r) => r.status === 'won' || r.status === 'lost' || r.status === 'tie')
         .slice(0, 8)
-        .map((r) => ({
-          roundId: String(r.roundId || ''),
-          status: r.status as 'won' | 'lost',
-          prediction: r.prediction as CandleTapDirection,
-          actualDirection: r.resolvedDirection as CandleTapDirection,
-          awardedCrt: Number(r.awardedCrt || 0),
-          entryPrice: Number(r.entryPrice || 0),
-          settlementPrice: Number(r.settlementPrice || 0),
-          resolvedAt: String(r.resolvedAt || ''),
-        }));
+        .map((r) => {
+          const rawWin = r.winningColor || r.lockedHighestColor || r.resolvedDirection;
+          return {
+            roundId: String(r.roundId || ''),
+            pair: String(r.pair || 'BTC / USD'),
+            status: r.status as 'won' | 'lost' | 'tie',
+            prediction: String(r.prediction || 'green') as CandleTapDirection,
+            actualDirection: (r.resolvedDirection === 'tie' ? 'tie' : rawWin || 'green') as
+              | CandleTapDirection
+              | 'tie',
+            winningColor:
+              rawWin === 'green' || rawWin === 'red' || rawWin === 'gold'
+                ? (rawWin as CandleTapColor)
+                : undefined,
+            awardedCrt: Number(r.awardedCrt || 0),
+            entryPrice: Number(r.entryPrice || r.seedPrice || 0),
+            settlementPrice: Number(r.settlementPrice || r.lockedPeakPrice || 0),
+            resolvedAt: String(r.resolvedAt || ''),
+          };
+        });
 
       return res.json({
         dailyUsed,
@@ -1560,6 +1925,7 @@ export function createApiApp(): Express {
         remainingToday: Math.max(0, CANDLETAP_DAILY_ROUND_LIMIT - dailyUsed),
         rewardCrt: CANDLETAP_REWARD_CRT,
         observeMs: CANDLETAP_OBSERVE_MS,
+        settleWindowMs: CANDLETAP_SETTLE_WINDOW_MS,
         totalWins: Number(data.candleTapWins || 0),
         recentRounds,
       });
@@ -1568,13 +1934,43 @@ export function createApiApp(): Express {
     }
   });
 
-  // 4b-ct. Start a new server-authoritative CandleTap round (outcome stays hidden server-side)
+  // 4a2-ct. Real-time market quote endpoint for active CandleTap live price display
+  app.get('/api/candletap/quote', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const pair = resolveCandleTapPair(req.query?.coinId);
+    try {
+      const quote = await getCandleTapFreshQuote(pair, false);
+      return res.json({
+        coinId: pair.id,
+        pair: pair.pairLabel,
+        priceDecimals: pair.priceDecimals,
+        price: quote.price,
+        change24h: quote.change24h,
+        updatedAt: quote.updatedAt,
+        dataSource: quote.dataSource,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MARKET_DATA_UNAVAILABLE') {
+        return res.status(503).json({
+          error: 'MARKET_DATA_UNAVAILABLE',
+          message: 'Live cryptocurrency market prices are temporarily unavailable. Please retry shortly.',
+        });
+      }
+      return res.status(503).json({
+        error: 'MARKET_DATA_UNAVAILABLE',
+        message: 'Unable to fetch live market quote.',
+      });
+    }
+  });
+
+  // 4b-ct. Open a server-locked 3-colour Highest-Candle challenge round anchored on real market data
   app.post('/api/candletap/round', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
-    if (!checkRateLimit(`candletap_round:${uid}`, 20, 60_000)) {
+    const pair = resolveCandleTapPair(req.body?.coinId);
+    if (!checkRateLimit(`candletap_round:${uid}`, 90, 60_000)) {
       return res.status(429).json({
         error: 'RATE_LIMITED',
-        message: 'Market feed cooling down. Please wait a few seconds before starting another round.',
+        message: 'Please wait a moment before loading another challenge round.',
       });
     }
 
@@ -1583,7 +1979,10 @@ export function createApiApp(): Express {
     const todayKey = getAfricaLagosDateKey(new Date(nowMs));
 
     try {
-      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      const [userSnap, liveMarket] = await Promise.all([
+        adminDb.doc(`users/${uid}`).get(),
+        getCandleTapLiveMarket(pair),
+      ]);
       if (!userSnap.exists) {
         return res.status(404).json({ error: 'PROFILE_NOT_FOUND', message: 'User profile not found.' });
       }
@@ -1596,64 +1995,99 @@ export function createApiApp(): Express {
         });
       }
 
+      const challenge = buildHighestCandleChallengeRound(
+        liveMarket.candles,
+        liveMarket.referencePrice,
+        pair
+      );
       const roundId = `ct_${nowMs.toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
-      const market = generateCandleTapMarketRound();
 
       await adminDb.doc(`users/${uid}/candletapRounds/${roundId}`).set({
         roundId,
         userId: uid,
-        status: 'active',
+        coinId: pair.id,
+        pair: pair.pairLabel,
+        priceDecimals: pair.priceDecimals,
+        status: 'open',
+        mode: 'highest_candle_3color',
         dateKey: todayKey,
-        entryPrice: market.entryPrice,
-        settlementPrice: market.settlementPrice,
-        resolvedDirection: market.resolvedDirection,
-        closingCandles: market.closingCandles,
+        seedPrice: liveMarket.referencePrice,
+        lockedHighestColor: challenge.lockedHighestColor,
+        lockedHighestIndex: challenge.lockedHighestIndex,
+        lockedPeakPrice: challenge.lockedPeakPrice,
+        dataSource: liveMarket.dataSource,
         createdAt: nowIso,
         createdAtMs: nowMs,
         expiresAtMs: nowMs + 10 * 60_000,
       });
 
+      // Return candles & market info ONLY (never leak lockedHighestColor in response)
       return res.json({
         roundId,
-        pair: 'CRT / USDT',
-        seedCandles: market.seedCandles,
-        entryPrice: market.entryPrice,
-        observeMs: CANDLETAP_OBSERVE_MS,
+        coinId: pair.id,
+        pair: pair.pairLabel,
+        priceDecimals: pair.priceDecimals,
+        seedCandles: challenge.candles,
+        referencePrice: liveMarket.referencePrice,
+        entryPrice: liveMarket.referencePrice,
+        change24h: liveMarket.change24h,
+        marketUpdatedAt: liveMarket.updatedAt,
+        dataSource: liveMarket.dataSource,
         rewardCrt: CANDLETAP_REWARD_CRT,
         dailyUsed,
         dailyLimit: CANDLETAP_DAILY_ROUND_LIMIT,
+        remainingToday: Math.max(0, CANDLETAP_DAILY_ROUND_LIMIT - dailyUsed),
         createdAtMs: nowMs,
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MARKET_DATA_UNAVAILABLE') {
+        return res.status(503).json({
+          error: 'MARKET_DATA_UNAVAILABLE',
+          message: 'Live cryptocurrency market feed is temporarily unavailable. Please retry in a few seconds.',
+        });
+      }
       return handleFirestoreAdminError(err, res);
     }
   });
 
-  // 4c-ct. Resolve a CandleTap prediction atomically (+5 CRT on exact match, 0 CRT on miss)
+  // 4c-ct. Resolve CandleTap round instantly against server-locked outcome (zero client tampering)
   app.post('/api/candletap/resolve', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
     const roundId = sanitizeText(req.body?.roundId, 64);
-    const predictionRaw = sanitizeText(req.body?.prediction, 16).toLowerCase();
+    const rawSelection = sanitizeText(req.body?.selection ?? req.body?.prediction, 16).toLowerCase();
+
     if (!roundId || !/^[a-zA-Z0-9_-]{8,64}$/.test(roundId)) {
       return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid CandleTap round ID.' });
     }
-    if (predictionRaw !== 'up' && predictionRaw !== 'down') {
-      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Prediction must be "up" or "down".' });
-    }
-    const prediction = predictionRaw as CandleTapDirection;
+    const normalizedSelection: CandleTapColor | null =
+      rawSelection === 'green' || rawSelection === 'up'
+        ? 'green'
+        : rawSelection === 'red' || rawSelection === 'down'
+          ? 'red'
+          : rawSelection === 'gold' || rawSelection === 'yellow'
+            ? 'gold'
+            : null;
 
-    if (!checkRateLimit(`candletap_resolve:${uid}`, 20, 60_000)) {
-      return res.status(429).json({
-        error: 'RATE_LIMITED',
-        message: 'Too many submissions. Please pause briefly before submitting again.',
+    if (!normalizedSelection) {
+      return res.status(400).json({
+        error: 'BAD_REQUEST',
+        message: 'Selection must be "green", "red", or "gold".',
       });
     }
 
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const todayKey = getAfricaLagosDateKey(new Date(nowMs));
+    if (!checkRateLimit(`candletap_resolve:${uid}`, 120, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many submissions. Please wait briefly.',
+      });
+    }
 
     try {
+      const settleNowMs = Date.now();
+      const nowIso = new Date(settleNowMs).toISOString();
+      const todayKey = getAfricaLagosDateKey(new Date(settleNowMs));
+
       const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
       const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
 
@@ -1673,14 +2107,16 @@ export function createApiApp(): Express {
 
         const round = roundSnap.data()!;
         if (round.userId !== uid) throw new Error('FORBIDDEN');
-        if (round.status !== 'active' || ledgerSnap.exists) {
+        if (
+          round.status === 'won' ||
+          round.status === 'lost' ||
+          round.status === 'tie' ||
+          ledgerSnap.exists
+        ) {
           throw new Error('ALREADY_RESOLVED');
         }
-        if (nowMs > Number(round.expiresAtMs || 0)) {
+        if (settleNowMs > Number(round.expiresAtMs || 0)) {
           throw new Error('ROUND_EXPIRED');
-        }
-        if (nowMs - Number(round.createdAtMs || 0) < 1800) {
-          throw new Error('TOO_FAST');
         }
 
         const data = userSnap.data()!;
@@ -1689,13 +2125,25 @@ export function createApiApp(): Express {
           throw new Error('DAILY_LIMIT');
         }
 
-        const actualDirection = (round.resolvedDirection === 'down' ? 'down' : 'up') as CandleTapDirection;
-        const won = prediction === actualDirection;
+        const pair = resolveCandleTapPair(round.coinId);
+        const lockedHighestColor: CandleTapColor =
+          round.lockedHighestColor === 'red' || round.lockedHighestColor === 'gold'
+            ? round.lockedHighestColor
+            : 'green';
+        const lockedHighestIndex = Number.isFinite(Number(round.lockedHighestIndex))
+          ? Number(round.lockedHighestIndex)
+          : 12;
+        const entryPrice = Number(round.seedPrice || 0);
+        const peakPrice = Number(round.lockedPeakPrice || entryPrice);
+
+        const won = normalizedSelection === lockedHighestColor;
+        const roundOutcomeStatus: 'won' | 'lost' = won ? 'won' : 'lost';
         const awardedCrt = won ? CANDLETAP_REWARD_CRT : 0;
+
         const prevBalance = Number(data.crtBalance || 0);
         const nextBalance = won ? addCrtExact(prevBalance, CANDLETAP_REWARD_CRT) : prevBalance;
 
-        // Phase 1 READ ONLY before any writes
+        // Phase 1 READ ONLY before writes
         const preparedRef =
           won && data.invitedBy
             ? await readReferralCommissionStateTx(tx, {
@@ -1729,15 +2177,20 @@ export function createApiApp(): Express {
 
         // Phase 2 WRITES ONLY
         tx.update(roundRef, {
-          status: won ? 'won' : 'lost',
-          prediction,
+          status: roundOutcomeStatus,
+          prediction: normalizedSelection,
+          winningColor: lockedHighestColor,
+          resolvedDirection: lockedHighestColor,
+          entryPrice,
+          settlementPrice: peakPrice,
           awardedCrt,
           resolvedAt: nowIso,
         });
 
+        const nextDailyUsed = todayRounds + 1;
         const userUpdates: Record<string, unknown> = {
           candleTapDateKey: todayKey,
-          candleTapRoundsToday: todayRounds + 1,
+          candleTapRoundsToday: nextDailyUsed,
           candleTapWins: Number(data.candleTapWins || 0) + (won ? 1 : 0),
           updatedAt: FieldValue.serverTimestamp(),
         };
@@ -1751,6 +2204,12 @@ export function createApiApp(): Express {
         tx.update(userRef, userUpdates);
 
         if (won) {
+          const colorLabel =
+            normalizedSelection === 'green'
+              ? 'GREEN – UP'
+              : normalizedSelection === 'red'
+                ? 'RED – DOWN'
+                : 'GOLD – GOLD CANDLE';
           tx.set(ledgerRef, {
             transactionId: ledgerRef.id,
             userId: uid,
@@ -1759,7 +2218,7 @@ export function createApiApp(): Express {
             timestamp: nowIso,
             sourceId: roundId,
             status: 'approved',
-            description: `CandleTap Market Challenge Win (${prediction === 'up' ? 'Bullish UP' : 'Bearish DOWN'} · +${CANDLETAP_REWARD_CRT} CRT)`,
+            description: `CandleTap Market Challenge Win (${pair.pairLabel} · ${colorLabel} · +${CANDLETAP_REWARD_CRT} CRT)`,
             previousBalance: prevBalance,
             newBalance: nextBalance,
             balanceAfter: nextBalance,
@@ -1769,16 +2228,24 @@ export function createApiApp(): Express {
 
         return {
           roundId,
+          coinId: pair.id,
+          pair: pair.pairLabel,
+          priceDecimals: pair.priceDecimals,
+          status: roundOutcomeStatus,
           won,
-          prediction,
-          actualDirection,
-          closingCandles: Array.isArray(round.closingCandles) ? round.closingCandles : [],
-          entryPrice: Number(round.entryPrice || 0),
-          settlementPrice: Number(round.settlementPrice || 0),
+          tie: false,
+          prediction: normalizedSelection,
+          winningColor: lockedHighestColor,
+          actualDirection: lockedHighestColor,
+          highestCandleIndex: lockedHighestIndex,
+          entryPrice,
+          settlementPrice: peakPrice,
           awardedCrt,
           crtBalance: nextBalance,
-          dailyUsed: todayRounds + 1,
+          dailyUsed: nextDailyUsed,
           dailyLimit: CANDLETAP_DAILY_ROUND_LIMIT,
+          remainingToday: Math.max(0, CANDLETAP_DAILY_ROUND_LIMIT - nextDailyUsed),
+          dataSource: String(round.dataSource || 'Coinbase Live + CoinGecko'),
           resolvedAt: nowIso,
         };
       });
@@ -1797,12 +2264,6 @@ export function createApiApp(): Express {
       }
       if (msg === 'ROUND_EXPIRED') {
         return res.status(410).json({ error: 'ROUND_EXPIRED', message: 'This round expired. Start a fresh chart round.' });
-      }
-      if (msg === 'TOO_FAST') {
-        return res.status(400).json({
-          error: 'TOO_FAST',
-          message: 'Please observe the live candlestick setup before submitting your prediction.',
-        });
       }
       if (msg === 'DAILY_LIMIT') {
         return res.status(429).json({
@@ -2174,11 +2635,7 @@ export function createApiApp(): Express {
         pollsSnap.docs.map(async (p) => {
           const d = p.data() as any;
           const voteDoc = await adminDb.doc(`polls/${p.id}/votes/${uid}`).get();
-          const closesMs = d.closesAt ? Date.parse(d.closesAt) : null;
-          const isClosed =
-            !d.active ||
-            d.status === 'closed' ||
-            (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs);
+          const lifecycle = computePollLifecycleStatus(d, nowMs);
           return {
             id: p.id,
             ...d,
@@ -2186,7 +2643,7 @@ export function createApiApp(): Express {
             description: d.description || '',
             opensAt: d.opensAt || d.createdAt,
             closesAt: d.closesAt || '',
-            status: isClosed ? 'closed' : 'open',
+            status: lifecycle,
             myVoteOptionId: voteDoc.exists ? voteDoc.data()?.optionId : null,
           };
         })
@@ -2281,11 +2738,7 @@ export function createApiApp(): Express {
         pollsSnap.docs.map(async (p) => {
           const d = p.data() as any;
           const voteDoc = await adminDb.doc(`polls/${p.id}/votes/${uid}`).get();
-          const closesMs = d.closesAt ? Date.parse(d.closesAt) : null;
-          const isClosed =
-            !d.active ||
-            d.status === 'closed' ||
-            (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs);
+          const lifecycle = computePollLifecycleStatus(d, nowMs);
           const options = Array.isArray(d.options) ? d.options : [];
           const totalVotes = options.reduce((sum: number, o: any) => sum + (o.votes || 0), 0);
           return {
@@ -2295,7 +2748,7 @@ export function createApiApp(): Express {
             description: d.description || '',
             opensAt: d.opensAt || d.createdAt,
             closesAt: d.closesAt || '',
-            status: isClosed ? 'closed' : 'open',
+            status: lifecycle,
             totalVotes,
             myVoteOptionId: voteDoc.exists ? voteDoc.data()?.optionId : null,
           };
@@ -2702,13 +3155,12 @@ export function createApiApp(): Express {
         const [pollSnap, voteSnap] = await Promise.all([tx.get(pollRef), tx.get(voteRef)]);
         if (!pollSnap.exists) throw new Error('POLL_NOT_FOUND');
         const pollData = pollSnap.data()!;
-        const closesMs = pollData.closesAt ? Date.parse(pollData.closesAt) : null;
-        if (
-          !pollData.active ||
-          pollData.status === 'closed' ||
-          (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs)
-        ) {
+        const lifecycle = computePollLifecycleStatus(pollData, nowMs);
+        if (lifecycle === 'closed') {
           throw new Error('POLL_CLOSED');
+        }
+        if (lifecycle === 'upcoming') {
+          throw new Error('POLL_UPCOMING');
         }
         if (voteSnap.exists && !pollData.allowVoteChange) {
           throw new Error('ALREADY_VOTED');
@@ -2733,6 +3185,12 @@ export function createApiApp(): Express {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'ALREADY_VOTED') {
         return res.status(409).json({ error: 'ALREADY_VOTED', message: 'One vote per account is enforced.' });
+      }
+      if (msg === 'POLL_UPCOMING') {
+        return res.status(400).json({
+          error: 'POLL_UPCOMING',
+          message: 'Voting has not opened yet for this proposal.',
+        });
       }
       if (msg === 'POLL_CLOSED') {
         return res.status(400).json({ error: 'POLL_CLOSED', message: 'Voting for this proposal is closed.' });
@@ -3793,8 +4251,19 @@ export function createApiApp(): Express {
     const title = sanitizeText(req.body?.title || req.body?.question, 160);
     const description = sanitizeText(req.body?.description, 1000);
     const question = sanitizeText(req.body?.question || req.body?.title, 200);
-    const opensAt = sanitizeText(req.body?.opensAt, 40) || new Date().toISOString();
+    const opensAtRaw = sanitizeText(req.body?.opensAt, 40);
     const closesAt = sanitizeText(req.body?.closesAt, 40);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const opensAt = opensAtRaw && Number.isFinite(Date.parse(opensAtRaw)) ? new Date(opensAtRaw).toISOString() : nowIso;
+    const opensMs = Date.parse(opensAt);
+    const closesMs = closesAt ? Date.parse(closesAt) : null;
+    if (closesMs !== null && (!Number.isFinite(closesMs) || closesMs <= opensMs)) {
+      return res.status(400).json({
+        error: 'INVALID_POLL_DATES',
+        message: 'Closing deadline must be after the opening date.',
+      });
+    }
     const rawOptions = Array.isArray(req.body?.options) ? req.body.options : [];
     const options = rawOptions
       .map((label: unknown, i: number) => ({
@@ -3809,15 +4278,15 @@ export function createApiApp(): Express {
         message: 'Proposal title/question and at least 2 options required.',
       });
     }
-    const nowIso = new Date().toISOString();
     try {
+      const initialStatus = opensMs > nowMs ? 'upcoming' : 'active';
       const ref = await adminDb.collection('polls').add({
         title,
         description,
         question,
         opensAt,
-        closesAt,
-        status: 'open',
+        closesAt: closesMs ? new Date(closesMs).toISOString() : '',
+        status: initialStatus,
         options,
         allowVoteChange: Boolean(req.body?.allowVoteChange),
         active: true,
@@ -3829,7 +4298,7 @@ export function createApiApp(): Express {
         pollId: ref.id,
         createdAt: nowIso,
       });
-      return res.json({ pollId: ref.id });
+      return res.json({ pollId: ref.id, status: initialStatus });
     } catch (err) {
       return handleFirestoreAdminError(err, res);
     }

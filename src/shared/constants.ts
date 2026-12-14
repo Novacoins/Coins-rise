@@ -46,8 +46,8 @@ export const TIER_CONFIG: Record<
   plus2: {
     id: 'plus2',
     label: 'Plus 2',
-    ratePerSec: 0.000000003,
-    rateText: '0.000000003 / sec',
+    ratePerSec: 0.000000002,
+    rateText: '0.000000002 / sec',
     colorHex: '#ef4444',
     activationText: 'Starting tier',
     symbol: 'circle',
@@ -56,8 +56,8 @@ export const TIER_CONFIG: Record<
   plus5: {
     id: 'plus5',
     label: 'Plus 5',
-    ratePerSec: 0.000000008,
-    rateText: '0.000000008 / sec',
+    ratePerSec: 0.000000005,
+    rateText: '0.000000005 / sec',
     colorHex: '#22c55e',
     activationText: 'After 37 Days',
     symbol: 'triangle',
@@ -66,8 +66,8 @@ export const TIER_CONFIG: Record<
   plus10: {
     id: 'plus10',
     label: 'Plus 10',
-    ratePerSec: 0.000000015,
-    rateText: '0.000000015 / sec',
+    ratePerSec: 0.00000001,
+    rateText: '0.000000010 / sec',
     colorHex: '#f5b726',
     activationText: '$5 Upgrade',
     symbol: 'star',
@@ -87,24 +87,47 @@ export const CURRENT_TOUR_VERSION = '2.0';
 export const DAILY_RESET_TIMEZONE = 'Africa/Lagos';
 export const DEFAULT_PUBLIC_SITE_URL = 'https://coins-rise.web.app';
 export const CANDLETAP_REWARD_CRT = 5;
-export const CANDLETAP_DAILY_ROUND_LIMIT = 25;
-export const CANDLETAP_OBSERVE_MS = 2200;
+export const CANDLETAP_DAILY_ROUND_LIMIT = 50;
+export const CANDLETAP_OBSERVE_MS = 5000;
+export const CANDLETAP_SETTLE_WINDOW_MS = 5000;
+export const THIRD_PARTY_WIDGET_CONSENT_KEY = 'coinsrise_third_party_widgets_consent_v1';
 
-export type CandleTapDirection = 'up' | 'down';
+export type CandleTapColor = 'green' | 'red' | 'gold';
+export type CandleTapDirection = CandleTapColor | 'up' | 'down';
+
+export interface CandleTapPairConfig {
+  id: 'bitcoin' | 'ethereum' | 'solana' | 'ripple' | 'dogecoin';
+  symbol: string;
+  pairLabel: string;
+  coinbaseProduct: string;
+  priceDecimals: number;
+}
+
+export const CANDLETAP_PAIRS: CandleTapPairConfig[] = [
+  { id: 'bitcoin', symbol: 'BTC', pairLabel: 'BTC / USD', coinbaseProduct: 'BTC-USD', priceDecimals: 2 },
+  { id: 'ethereum', symbol: 'ETH', pairLabel: 'ETH / USD', coinbaseProduct: 'ETH-USD', priceDecimals: 2 },
+  { id: 'solana', symbol: 'SOL', pairLabel: 'SOL / USD', coinbaseProduct: 'SOL-USD', priceDecimals: 2 },
+  { id: 'ripple', symbol: 'XRP', pairLabel: 'XRP / USD', coinbaseProduct: 'XRP-USD', priceDecimals: 4 },
+  { id: 'dogecoin', symbol: 'DOGE', pairLabel: 'DOGE / USD', coinbaseProduct: 'DOGE-USD', priceDecimals: 5 },
+];
 
 export interface CandleBar {
+  id?: string;
   timeLabel: string;
   open: number;
   high: number;
   low: number;
   close: number;
+  color?: CandleTapColor;
 }
 
 export interface CandleTapRoundSummary {
   roundId: string;
-  status: 'won' | 'lost';
+  pair?: string;
+  status: 'won' | 'lost' | 'tie';
   prediction: CandleTapDirection;
-  actualDirection: CandleTapDirection;
+  actualDirection: CandleTapDirection | 'tie';
+  winningColor?: CandleTapColor;
   awardedCrt: number;
   entryPrice: number;
   settlementPrice: number;
@@ -211,16 +234,46 @@ export const CRT_UNIT_SCALE = 1_000_000_000_000n;
 export const CRT_UNIT_SCALE_NUM = 1_000_000_000_000;
 
 export const TIER_UNITS_PER_SEC: Record<MiningTier, bigint> = {
-  plus2: 3_000n,  // 0.000000003 CRT/s
-  plus5: 8_000n,  // 0.000000008 CRT/s
-  plus10: 15_000n, // 0.000000015 CRT/s
+  plus2: 2_000n,  // 0.000000002 CRT/s
+  plus5: 5_000n,  // 0.000000005 CRT/s
+  plus10: 10_000n, // 0.000000010 CRT/s
 };
 
-export function toScaledUnits(crt: number): bigint {
+function expandDecimalString(raw: string): string {
+  const s = raw.trim();
+  const match = /^([+-])?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!match) return '0';
+  const sign = match[1] === '-' ? '-' : '';
+  const intDigits = match[2] || '0';
+  const fracDigits = match[3] || '';
+  const exp = match[4] ? parseInt(match[4], 10) : 0;
+  let digits = intDigits + fracDigits;
+  const decimalPos = intDigits.length + exp;
+
+  if (decimalPos <= 0) {
+    return `${sign}0.${'0'.repeat(-decimalPos)}${digits}`;
+  }
+  if (decimalPos >= digits.length) {
+    return `${sign}${digits}${'0'.repeat(decimalPos - digits.length)}`;
+  }
+  return `${sign}${digits.slice(0, decimalPos)}.${digits.slice(decimalPos)}`;
+}
+
+export function toScaledUnits(crt: number | string): bigint {
+  if (typeof crt === 'string') {
+    const clean = crt.trim();
+    if (!clean) return 0n;
+    const expanded = expandDecimalString(clean);
+    const neg = expanded.startsWith('-');
+    const unsigned = neg ? expanded.slice(1) : expanded;
+    const [intPart = '0', fracPart = ''] = unsigned.split('.');
+    const paddedFrac = fracPart.padEnd(12, '0').slice(0, 12);
+    return (neg ? -1n : 1n) * (BigInt(intPart || '0') * CRT_UNIT_SCALE + BigInt(paddedFrac || '0'));
+  }
   if (!Number.isFinite(crt) || crt === 0) return 0n;
   const sign = crt < 0 ? -1n : 1n;
   const absStr = Math.abs(crt).toFixed(12);
-  const [intPart, fracPart = ''] = absStr.split('.');
+  const [intPart = '0', fracPart = ''] = absStr.split('.');
   const paddedFrac = fracPart.padEnd(12, '0').slice(0, 12);
   return sign * (BigInt(intPart || '0') * CRT_UNIT_SCALE + BigInt(paddedFrac || '0'));
 }
@@ -229,11 +282,29 @@ export function fromScaledUnits(units: bigint): number {
   return Number(units) / CRT_UNIT_SCALE_NUM;
 }
 
-export function addCrtExact(a: number, b: number): number {
+export function formatScaledUnits(units: bigint, decimals = 9): string {
+  const safeDecimals = Math.max(0, Math.min(12, Math.floor(decimals)));
+  const neg = units < 0n;
+  const absUnits = neg ? -units : units;
+  const intPart = absUnits / CRT_UNIT_SCALE;
+  if (safeDecimals === 0) {
+    return `${neg ? '-' : ''}${intPart.toString()}`;
+  }
+  const rem = absUnits % CRT_UNIT_SCALE;
+  const scaleDown = 10n ** BigInt(12 - safeDecimals);
+  const shownFrac = (rem / scaleDown).toString().padStart(safeDecimals, '0');
+  return `${neg ? '-' : ''}${intPart.toString()}.${shownFrac}`;
+}
+
+export function addCrtExact(a: number | string, b: number | string): number {
   return fromScaledUnits(toScaledUnits(a) + toScaledUnits(b));
 }
 
-export function percentOfCrtExact(crt: number, basisPoints: number): number {
+export function addCrtFormatted(a: number | string, b: number | string, decimals = 9): string {
+  return formatScaledUnits(toScaledUnits(a) + toScaledUnits(b), decimals);
+}
+
+export function percentOfCrtExact(crt: number | string, basisPoints: number): number {
   const units = toScaledUnits(crt);
   const res = (units * BigInt(basisPoints)) / 10_000n;
   return fromScaledUnits(res);
@@ -697,12 +768,13 @@ export interface LeftMenuItem {
   label: string;
 }
 
-// Complete 26-item navigation menu (all 25 requested destinations + Settings; NO Logout!)
+// Complete 27-item navigation menu (all core destinations + CandleTap Market Challenge + Settings; NO Logout!)
 export const LEFT_MENU_ITEMS: LeftMenuItem[] = [
   { id: 'home', label: 'Home' },
   { id: 'profile', label: 'My Profile' },
   { id: 'history', label: 'History' },
   { id: 'daily-reward', label: 'Daily Reward' },
+  { id: 'candletap', label: 'CandleTap Market Challenge' },
   { id: 'achievement', label: 'Achievements' },
   { id: 'tasks', label: 'Tasks' },
   { id: 'mining-boost', label: 'Mining Boost' },
@@ -736,16 +808,18 @@ export const BOTTOM_NAV_ITEMS: LeftMenuItem[] = [
   { id: 'profile', label: 'Profile' },
 ];
 
-export function formatCrt(value: number, decimals = 9): string {
-  if (!Number.isFinite(value)) return '0.000000000';
-  return value.toFixed(decimals);
+export function formatCrt(value: number | string, decimals = 9): string {
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    return decimals > 0 ? `0.${'0'.repeat(decimals)}` : '0';
+  }
+  return formatScaledUnits(toScaledUnits(value), decimals);
 }
 
 export function formatCommissionCrt(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0.0000';
-  if (value >= 0.01) return value.toFixed(4);
-  if (value >= 0.000000001) return value.toFixed(9);
-  return value.toFixed(11);
+  if (value >= 0.01) return formatCrt(value, 4);
+  if (value >= 0.000000001) return formatCrt(value, 9);
+  return formatCrt(value, 11);
 }
 
 // --- Profile Identity, World Countries, 22 Mining/Finance Avatars & Verification Badges ---

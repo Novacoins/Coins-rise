@@ -16,6 +16,7 @@ import {
   DAILY_TAP_LIMIT,
   DECORATIVE_12_CANDLES,
   formatCrt,
+  formatScaledUnits,
   MiningTier,
   resolveApiUrl,
   TAP_COOLDOWN_MS,
@@ -70,6 +71,8 @@ export const HomePage: React.FC = () => {
   const {
     user,
     liveCrtBalance,
+    liveCrtUnits,
+    liveCrtFormatted9,
     navigate,
     apiFetch,
     notify,
@@ -84,7 +87,6 @@ export const HomePage: React.FC = () => {
   } = useCoinsRise();
 
   const [precisionModalOpen, setPrecisionModalOpen] = useState(false);
-  const [selectedCandle, setSelectedCandle] = useState<number | null>(null);
   const [minerPhase, setMinerPhase] = useState<MinerPhase>('ready');
   const [tapPending, setTapPending] = useState(false);
   const [cooldownUntil, setCooldownUntil] = useState(0);
@@ -300,12 +302,28 @@ export const HomePage: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-12 gap-2 items-stretch">
-          {/* Main Expanded Candlestick Plot */}
-          <div className="col-span-8 sm:col-span-9 relative rounded-xl bg-gradient-to-b from-[#07150d]/75 via-[#0d0a06] to-[#080704] border border-stone-800/90 pt-3 pb-2 px-1.5 sm:px-3 overflow-hidden">
+          {/* Main Expanded Clickable Candlestick Plot -> Navigates directly to CandleTap Market Challenge */}
+          <button
+            type="button"
+            onClick={() => navigate('candletap')}
+            aria-label="Open CandleTap Market Challenge from candlestick chart"
+            title="Tap anywhere on chart to enter CandleTap Market Challenge"
+            className="col-span-8 sm:col-span-9 group relative rounded-xl bg-gradient-to-b from-[#07150d]/80 via-[#0d0a06] to-[#080704] border border-stone-800/90 hover:border-[#f5b726]/70 pt-3 pb-2 px-1.5 sm:px-3 overflow-hidden text-left cursor-pointer transition-all duration-200 shadow-[inset_0_0_24px_rgba(245,183,38,0.06)] focus-visible:outline-2 focus-visible:outline-[#f5b726]"
+          >
+            {/* Subtle top prompt inside chart so users know tapping launches CandleTap */}
+            <div className="flex items-center justify-between gap-2 pb-1 px-0.5 relative z-20">
+              <span className="text-[9px] sm:text-[10.5px] font-semibold text-stone-300/90 truncate">
+                Visual Tier Preview
+              </span>
+              <span className="text-[9px] sm:text-[10.5px] font-bold text-[#fde68a] group-hover:text-[#f5b726] transition-colors whitespace-nowrap">
+                Tap chart to enter CandleTap →
+              </span>
+            </div>
+
             {/* Subtle horizontal market reference gridlines */}
             <div
               aria-hidden="true"
-              className="absolute inset-x-2 inset-y-3 flex flex-col justify-between pointer-events-none opacity-20"
+              className="absolute inset-x-2 top-7 bottom-3 flex flex-col justify-between pointer-events-none opacity-20"
             >
               <div className="border-b border-dashed border-stone-600" />
               <div className="border-b border-dashed border-stone-600" />
@@ -318,13 +336,13 @@ export const HomePage: React.FC = () => {
               viewBox="0 0 600 140"
               preserveAspectRatio="none"
               aria-hidden="true"
-              className={`absolute inset-x-0 top-2 h-[calc(100%-0.5rem)] w-full pointer-events-none opacity-45 ${
+              className={`absolute inset-x-0 top-5 h-[calc(100%-1.25rem)] w-full pointer-events-none opacity-50 ${
                 reducedMotion ? '' : 'animate-chart-drift'
               }`}
             >
               <defs>
                 <linearGradient id="crWaveFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#f5b726" stopOpacity="0.24" />
+                  <stop offset="0%" stopColor="#f5b726" stopOpacity="0.28" />
                   <stop offset="100%" stopColor="#f5b726" stopOpacity="0" />
                 </linearGradient>
               </defs>
@@ -336,27 +354,26 @@ export const HomePage: React.FC = () => {
                 d="M0 112 L48 98 L96 105 L150 82 L205 90 L265 65 L320 74 L380 48 L440 56 L505 28 L555 37 L600 14"
                 fill="none"
                 stroke="#f5b726"
-                strokeOpacity="0.52"
-                strokeWidth="1.6"
+                strokeOpacity="0.58"
+                strokeWidth="1.7"
               />
             </svg>
 
-            {/* Exact 12 Realistic Candlesticks (4 Red +2, 4 Green +5, 4 Gold +10; ZERO 1-12 labels!) */}
-            <div className="grid grid-cols-12 gap-1 sm:gap-2 items-stretch h-[122px] sm:h-[146px] lg:h-[162px] relative z-10">
+            {/* Exact 12 Realistic Candlesticks (4 Red +2, 4 Green +5, 4 Gold +10; depth & glow; whole plot opens CandleTap) */}
+            <div className="grid grid-cols-12 gap-1 sm:gap-2 items-stretch h-[112px] sm:h-[136px] lg:h-[152px] relative z-10 pointer-events-none">
               {DECORATIVE_12_CANDLES.map((candle, idx) => {
-                const isSelected = selectedCandle === candle.index;
                 const bodyColor =
                   candle.tier === 'plus2'
-                    ? 'bg-gradient-to-b from-red-400 via-red-600 to-red-800 border-red-300/75 shadow-[0_4px_12px_rgba(239,68,68,0.45)]'
+                    ? 'bg-gradient-to-b from-red-400 via-red-600 to-red-900 border-red-300/80 shadow-[0_6px_14px_rgba(239,68,68,0.48)]'
                     : candle.tier === 'plus5'
-                    ? 'bg-gradient-to-b from-emerald-300 via-emerald-500 to-emerald-800 border-emerald-200/75 shadow-[0_4px_12px_rgba(34,197,94,0.45)]'
-                    : 'bg-gradient-to-b from-[#fef08a] via-[#f5b726] to-[#9a5c07] border-[#fde68a]/85 shadow-[0_4px_14px_rgba(245,183,38,0.52)]';
+                    ? 'bg-gradient-to-b from-emerald-300 via-emerald-500 to-emerald-900 border-emerald-200/80 shadow-[0_6px_14px_rgba(34,197,94,0.48)]'
+                    : 'bg-gradient-to-b from-[#fef08a] via-[#f5b726] to-[#9a5c07] border-[#fde68a]/90 shadow-[0_6px_16px_rgba(245,183,38,0.58)]';
                 const wickColor =
                   candle.tier === 'plus2'
-                    ? 'bg-red-400/95'
+                    ? 'bg-red-400/95 shadow-[0_0_6px_rgba(248,113,113,0.75)]'
                     : candle.tier === 'plus5'
-                    ? 'bg-emerald-400/95'
-                    : 'bg-[#fde68a]/95';
+                    ? 'bg-emerald-400/95 shadow-[0_0_6px_rgba(52,211,153,0.75)]'
+                    : 'bg-[#fde68a]/95 shadow-[0_0_8px_rgba(253,230,138,0.85)]';
                 const labelColor =
                   candle.tier === 'plus2'
                     ? 'text-red-400'
@@ -365,25 +382,19 @@ export const HomePage: React.FC = () => {
                     : 'text-[#fde68a]';
 
                 return (
-                  <button
+                  <div
                     key={candle.index}
-                    type="button"
-                    onClick={() =>
-                      setSelectedCandle(isSelected ? null : candle.index)
-                    }
                     style={
                       reducedMotion
                         ? undefined
                         : ({
-                            '--cdur': `${3.1 + (idx % 4) * 0.45}s`,
-                            '--cdelay': `${(idx % 5) * 0.35}s`,
+                            '--cdur': `${2.9 + (idx % 4) * 0.45}s`,
+                            '--cdelay': `${(idx % 5) * 0.32}s`,
                           } as React.CSSProperties)
                     }
-                    className={`relative h-full w-full group cursor-pointer focus-visible:outline-none ${
+                    className={`relative h-full w-full ${
                       reducedMotion ? '' : 'animate-candle-live'
                     }`}
-                    title={`${TIER_CONFIG[candle.tier].label} tier candle (${candle.label})`}
-                    aria-label={`${TIER_CONFIG[candle.tier].label} ${candle.label} candlestick`}
                   >
                     {/* Tier value above upper wick */}
                     <span
@@ -402,21 +413,19 @@ export const HomePage: React.FC = () => {
                       className={`absolute left-1/2 -translate-x-1/2 w-[1.5px] sm:w-[2px] rounded-full ${wickColor}`}
                     />
 
-                    {/* Realistic single-color candlestick body */}
+                    {/* Realistic candlestick body with inner sheen */}
                     <span
                       style={{
                         bottom: `${candle.bodyBottomPct}%`,
                         height: `${candle.bodyHeightPct}%`,
                       }}
-                      className={`absolute left-[10%] right-[10%] rounded-[3px] border transition-transform duration-150 group-hover:scale-105 ${bodyColor} ${
-                        isSelected ? 'ring-2 ring-white' : ''
-                      }`}
+                      className={`absolute left-[10%] right-[10%] rounded-[3px] border transition-transform duration-200 group-hover:scale-[1.03] ${bodyColor}`}
                     />
-                  </button>
+                  </div>
                 );
               })}
             </div>
-          </div>
+          </button>
 
           {/* Right: Compact Vertical CRT-to-USD Illustrative Brackets */}
           <div className="col-span-4 sm:col-span-3 rounded-xl bg-[#110d07] border border-stone-800/90 px-1.5 sm:px-2 py-1.5 flex flex-col justify-between">
@@ -565,7 +574,7 @@ export const HomePage: React.FC = () => {
                   data-testid="live-crt-balance"
                   className="font-mono-tabular text-[22px] sm:text-[28px] md:text-[32px] font-extrabold text-white tracking-tight leading-none"
                 >
-                  {loading && !user ? 'Loading…' : formatCrt(liveCrtBalance, 9)}
+                  {loading && !user ? 'Loading…' : liveCrtFormatted9}
                 </span>
                 <span className="text-xs sm:text-sm font-extrabold text-[#f5b726] shrink-0">
                   CRT
@@ -912,7 +921,7 @@ export const HomePage: React.FC = () => {
             <div className="rounded-xl bg-black/50 border border-stone-800 p-3.5 space-y-2">
               <div className="text-xs text-stone-400">Live Interpolated Balance</div>
               <div className="font-mono-tabular text-lg font-bold text-white break-all">
-                {formatCrt(liveCrtBalance, 12)} CRT
+                {formatScaledUnits(liveCrtUnits, 12)} CRT
               </div>
               <div className="text-xs text-stone-400 pt-1 border-t border-stone-800">
                 Last Server-Settled Balance:{' '}

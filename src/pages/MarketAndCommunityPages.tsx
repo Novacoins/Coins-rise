@@ -42,7 +42,7 @@ import { SectionMiniGuide } from '../components/SectionMiniGuide';
 import { MinerAvatarBadge, VerificationBadge } from '../components/IdentityVisuals';
 
 export const CryptoMarketPage: React.FC = () => {
-  const { platformConfig } = useCoinsRise();
+  const { platformConfig, thirdPartyWidgetsConsent, setThirdPartyWidgetsConsent, navigate } = useCoinsRise();
   const [selectedSymbol, setSelectedSymbol] = useState(TRADINGVIEW_SYMBOLS[0].symbol);
   const [interval, setIntervalVal] = useState('60');
   const [marketData, setMarketData] = useState<{
@@ -77,8 +77,14 @@ export const CryptoMarketPage: React.FC = () => {
     loadMarket();
   }, [loadMarket]);
 
-  // TradingView <tv-advanced-chart> Web Component (official documentation pattern)
+  // TradingView <tv-advanced-chart> Web Component gated by third-party widget consent
   useEffect(() => {
+    const container = tvContainerRef.current;
+    if (!thirdPartyWidgetsConsent) {
+      if (container) container.innerHTML = '';
+      return;
+    }
+
     const scriptId = 'tradingview-advanced-chart-wc';
     if (!document.getElementById(scriptId)) {
       const s = document.createElement('script');
@@ -88,7 +94,6 @@ export const CryptoMarketPage: React.FC = () => {
       document.head.appendChild(s);
     }
 
-    const container = tvContainerRef.current;
     if (!container) return;
     container.innerHTML = '';
 
@@ -100,7 +105,7 @@ export const CryptoMarketPage: React.FC = () => {
     chartEl.setAttribute('style', 'width:100%;height:420px;display:block;');
     chartEl.setAttribute('allow-symbol-change', 'true');
     container.appendChild(chartEl);
-  }, [selectedSymbol, interval]);
+  }, [selectedSymbol, interval, thirdPartyWidgetsConsent]);
 
   const featuredBtcEth = useMemo(
     () => marketData.assets.filter((a) => a.id === 'bitcoin' || a.id === 'ethereum'),
@@ -177,13 +182,54 @@ export const CryptoMarketPage: React.FC = () => {
           </div>
         </div>
 
-        <div
-          ref={tvContainerRef}
-          className="w-full h-[420px] rounded-xl overflow-hidden border border-stone-800/80 bg-[#0b0906]"
-        />
-        <div className="text-[11px] text-stone-500">
-          Interactive candlesticks powered by TradingView Advanced Chart web component (`tv-advanced-chart`).
-        </div>
+        {thirdPartyWidgetsConsent ? (
+          <>
+            <div
+              ref={tvContainerRef}
+              className="w-full h-[420px] rounded-xl overflow-hidden border border-stone-800/80 bg-[#0b0906]"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
+              <span>
+                Interactive candlesticks powered by TradingView Advanced Chart web component (`tv-advanced-chart`).
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate('cookie-policy')}
+                className="text-[#fde68a] hover:underline cursor-pointer"
+              >
+                Widget Cookie Controls
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="w-full min-h-[260px] rounded-xl border border-amber-500/35 bg-[#120e08] p-6 flex flex-col items-center justify-center text-center space-y-3">
+            <Lock className="w-8 h-8 text-[#f5b726]" />
+            <div className="space-y-1 max-w-md">
+              <div className="text-sm font-bold text-white">
+                External TradingView Widget Disabled
+              </div>
+              <p className="text-xs text-stone-300 leading-relaxed">
+                Third-party chart widgets are currently turned off in your Cookie &amp; Privacy settings. Live CoinGecko market cards below remain active using direct server caching.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setThirdPartyWidgetsConsent(true)}
+                className="px-4 py-2 rounded-xl bg-[#f5b726] text-black text-xs font-bold cursor-pointer"
+              >
+                Enable Chart Widgets
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('settings')}
+                className="px-4 py-2 rounded-xl border border-stone-700 text-stone-200 text-xs font-semibold cursor-pointer"
+              >
+                Open Settings
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* CoinGecko Market Cards (10 curated coins: BTC, ETH, BNB, SOL, USDT, TRX, LTC, XRP, DOGE, USDC) */}
@@ -1866,16 +1912,57 @@ export const CommunityPage: React.FC = () => {
   );
 };
 
+type PollFilterTab = 'all' | 'active' | 'upcoming' | 'closed';
+
+function getPollLifecycleState(poll: any, nowMs: number): 'upcoming' | 'active' | 'closed' {
+  const closesMs = poll?.closesAt ? Date.parse(String(poll.closesAt)) : null;
+  if (
+    !poll?.active ||
+    poll?.status === 'closed' ||
+    (closesMs !== null && Number.isFinite(closesMs) && nowMs > closesMs)
+  ) {
+    return 'closed';
+  }
+  const opensMs = poll?.opensAt ? Date.parse(String(poll.opensAt)) : null;
+  if (opensMs !== null && Number.isFinite(opensMs) && nowMs < opensMs) {
+    return 'upcoming';
+  }
+  return 'active';
+}
+
+function formatPollCountdown(targetIso: string, nowMs: number): string {
+  const targetMs = Date.parse(targetIso);
+  if (!Number.isFinite(targetMs)) return '';
+  const diff = targetMs - nowMs;
+  if (diff <= 0) return 'Ended';
+  const totalMins = Math.floor(diff / 60_000);
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) return `${days}d ${hours}h left`;
+  if (hours > 0) return `${hours}h ${mins}m left`;
+  return `${Math.max(1, mins)}m left`;
+}
+
 export const CommunityVotePage: React.FC = () => {
-  const { apiFetch, notify, isAdmin, iamSetupRequired } = useCoinsRise();
+  const { apiFetch, notify, isAdmin, iamSetupRequired, navigate } = useCoinsRise();
   const [polls, setPolls] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [filterTab, setFilterTab] = useState<PollFilterTab>('all');
+  const [votingPollId, setVotingPollId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const loadPolls = useCallback(async () => {
     setLoading(true);
     try {
       const res = await apiFetch('/api/community/polls');
       setPolls(res.polls || []);
+      setNowMs(Date.now());
     } catch {
       // handled silently if IAM setup needed
     } finally {
@@ -1889,6 +1976,8 @@ export const CommunityVotePage: React.FC = () => {
   }, [loadPolls, iamSetupRequired]);
 
   const handleVote = async (pollId: string, optionId: string) => {
+    if (votingPollId) return;
+    setVotingPollId(pollId);
     try {
       const res = await apiFetch('/api/community/poll/vote', {
         method: 'POST',
@@ -1901,9 +1990,11 @@ export const CommunityVotePage: React.FC = () => {
             : p
         )
       );
-      notify('success', 'Vote recorded on server!');
+      notify('success', 'Vote recorded on server! (1 vote per account)');
     } catch (err: any) {
       notify('error', err?.message || 'Could not record vote.');
+    } finally {
+      setVotingPollId(null);
     }
   };
 
@@ -1920,6 +2011,38 @@ export const CommunityVotePage: React.FC = () => {
     }
   };
 
+  const enrichedPolls = useMemo(
+    () =>
+      polls.map((p) => {
+        const options = Array.isArray(p.options) ? p.options : [];
+        const totalVotes = options.reduce((acc: number, o: any) => acc + (o.votes || 0), 0);
+        const lifecycle = getPollLifecycleState(p, nowMs);
+        return { ...p, options, totalVotes, lifecycle };
+      }),
+    [polls, nowMs]
+  );
+
+  const stats = useMemo(() => {
+    const activeCount = enrichedPolls.filter((p) => p.lifecycle === 'active').length;
+    const upcomingCount = enrichedPolls.filter((p) => p.lifecycle === 'upcoming').length;
+    const closedCount = enrichedPolls.filter((p) => p.lifecycle === 'closed').length;
+    const myVotesCast = enrichedPolls.filter((p) => Boolean(p.myVoteOptionId)).length;
+    const cumulativeVotes = enrichedPolls.reduce((sum, p) => sum + p.totalVotes, 0);
+    return {
+      total: enrichedPolls.length,
+      activeCount,
+      upcomingCount,
+      closedCount,
+      myVotesCast,
+      cumulativeVotes,
+    };
+  }, [enrichedPolls]);
+
+  const filteredPolls = useMemo(() => {
+    if (filterTab === 'all') return enrichedPolls;
+    return enrichedPolls.filter((p) => p.lifecycle === filterTab);
+  }, [enrichedPolls, filterTab]);
+
   return (
     <div className="max-w-3xl mx-auto space-y-4">
       <div className="rounded-2xl bg-[#110e08] border border-[#f5b726]/45 p-5 flex flex-wrap items-center justify-between gap-3">
@@ -1929,39 +2052,116 @@ export const CommunityVotePage: React.FC = () => {
             Community Vote
           </h1>
           <p className="text-xs text-stone-400 mt-1">
-            Official governance proposals with server-enforced one-vote-per-account totals, open/close dates, and final results.
+            Official Coins Rise governance dashboard with server-enforced one-vote-per-account totals, open/close deadlines, and final results.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadPolls}
-          className="px-3.5 py-2 rounded-xl border border-[#f5b726]/40 text-xs font-semibold text-[#fde68a] hover:bg-[#f5b726]/10 flex items-center gap-1.5 cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('community')}
+            className="px-3 py-2 rounded-xl border border-stone-700 text-xs font-semibold text-stone-200 hover:border-[#f5b726]/50 cursor-pointer"
+          >
+            Community Chat
+          </button>
+          <button
+            type="button"
+            onClick={loadPolls}
+            className="px-3.5 py-2 rounded-xl border border-[#f5b726]/40 text-xs font-semibold text-[#fde68a] hover:bg-[#f5b726]/10 flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* Governance Summary Stats Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="rounded-xl bg-[#0e0c08] border border-stone-800 px-3.5 py-2.5">
+          <div className="text-[10px] uppercase tracking-wider text-stone-400">Proposals</div>
+          <div className="font-mono-tabular text-lg font-extrabold text-white mt-0.5">{stats.total}</div>
+        </div>
+        <div className="rounded-xl bg-[#0e0c08] border border-emerald-500/35 px-3.5 py-2.5">
+          <div className="text-[10px] uppercase tracking-wider text-emerald-300">Active Open</div>
+          <div className="font-mono-tabular text-lg font-extrabold text-emerald-300 mt-0.5">{stats.activeCount}</div>
+        </div>
+        <div className="rounded-xl bg-[#0e0c08] border border-[#f5b726]/35 px-3.5 py-2.5">
+          <div className="text-[10px] uppercase tracking-wider text-[#fde68a]">Your Votes Cast</div>
+          <div className="font-mono-tabular text-lg font-extrabold text-[#f5b726] mt-0.5">{stats.myVotesCast}</div>
+        </div>
+        <div className="rounded-xl bg-[#0e0c08] border border-stone-800 px-3.5 py-2.5">
+          <div className="text-[10px] uppercase tracking-wider text-stone-400">Cumulative Ballots</div>
+          <div className="font-mono-tabular text-lg font-extrabold text-stone-100 mt-0.5">{stats.cumulativeVotes}</div>
+        </div>
+      </div>
+
+      {/* Filter Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter governance proposals">
+          {(
+            [
+              { id: 'all', label: `All (${stats.total})` },
+              { id: 'active', label: `Active (${stats.activeCount})` },
+              { id: 'upcoming', label: `Upcoming (${stats.upcomingCount})` },
+              { id: 'closed', label: `Closed (${stats.closedCount})` },
+            ] as const
+          ).map((tab) => {
+            const active = filterTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilterTab(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#f5b726] text-black border-[#fde68a]'
+                    : 'bg-[#0e0c08] text-stone-300 border-stone-800 hover:border-[#f5b726]/50'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="text-[11px] text-stone-400 flex items-center gap-1.5">
+          <Shield className="w-3.5 h-3.5 text-[#f5b726]" />
+          Strict 1 Vote Per Account
+        </div>
       </div>
 
       {loading ? (
         <div className="text-center py-8 text-xs text-stone-400">Loading community proposals…</div>
-      ) : polls.length === 0 ? (
-        <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-8 text-center space-y-2">
-          <Vote className="w-8 h-8 text-[#f5b726]/70 mx-auto" />
-          <div className="text-sm font-semibold text-white">No Active Proposals Yet</div>
-          <p className="text-xs text-stone-400 max-w-md mx-auto">
-            No community voting proposals have been published yet. Administrators can publish proposals with opening and closing dates from Admin Controls.
+      ) : filteredPolls.length === 0 ? (
+        <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-8 text-center space-y-2.5">
+          <Vote className="w-9 h-9 text-[#f5b726]/70 mx-auto" />
+          <div className="text-sm font-bold text-white">
+            {polls.length === 0 ? 'No Governance Proposals Published Yet' : `No ${filterTab} proposals right now`}
+          </div>
+          <p className="text-xs text-stone-400 max-w-md mx-auto leading-relaxed">
+            {polls.length === 0
+              ? 'Official platform proposals with verified opening dates, closing deadlines, and one-vote-per-account balloting will appear here as soon as administrators publish them.'
+              : 'Switch tabs above to inspect active, upcoming, or closed proposal results.'}
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {polls.map((poll) => {
-            const options = Array.isArray(poll.options) ? poll.options : [];
-            const totalVotes = options.reduce((acc: number, o: any) => acc + (o.votes || 0), 0);
-            const isClosed = poll.status === 'closed' || !poll.active;
+          {filteredPolls.map((poll) => {
+            const options = poll.options;
+            const totalVotes = poll.totalVotes;
+            const isClosed = poll.lifecycle === 'closed';
+            const isUpcoming = poll.lifecycle === 'upcoming';
+            const isLockedForUser = Boolean(poll.myVoteOptionId) && !poll.allowVoteChange;
+            const votingDisabled = isClosed || isUpcoming || isLockedForUser || votingPollId === poll.id;
             const leadingOption =
               options.length > 0
                 ? [...options].sort((a, b) => (b.votes || 0) - (a.votes || 0))[0]
                 : null;
+            const countdownText = isUpcoming && poll.opensAt
+              ? `Opens in ${formatPollCountdown(poll.opensAt, nowMs)}`
+              : !isClosed && poll.closesAt
+              ? `Closes: ${formatPollCountdown(poll.closesAt, nowMs)}`
+              : '';
 
             return (
               <div
@@ -1969,15 +2169,29 @@ export const CommunityVotePage: React.FC = () => {
                 className="rounded-2xl bg-[#0e0c08] border border-[#f5b726]/40 p-5 space-y-3.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase ${
-                      isClosed
-                        ? 'bg-stone-800 text-stone-300'
-                        : 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-300'
-                    }`}
-                  >
-                    {isClosed ? 'Closed' : 'Open for Voting'}
-                  </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase ${
+                        isClosed
+                          ? 'bg-stone-800 text-stone-300'
+                          : isUpcoming
+                          ? 'bg-amber-950/70 border border-amber-500/45 text-amber-300'
+                          : 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-300'
+                      }`}
+                    >
+                      {isClosed ? 'Closed' : isUpcoming ? 'Upcoming' : 'Active · Open for Voting'}
+                    </span>
+                    {poll.myVoteOptionId && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#f5b726]/15 border border-[#f5b726]/45 text-[10px] font-bold text-[#fde68a]">
+                        Voted
+                      </span>
+                    )}
+                    {countdownText && (
+                      <span className="text-[11px] font-mono-tabular text-amber-300">
+                        {countdownText}
+                      </span>
+                    )}
+                  </div>
                   <span className="font-mono-tabular text-xs text-stone-300">
                     Total Votes: <strong className="text-[#f5b726]">{totalVotes}</strong>
                   </span>
@@ -2018,24 +2232,24 @@ export const CommunityVotePage: React.FC = () => {
                       <button
                         key={opt.id}
                         type="button"
-                        disabled={isClosed}
+                        disabled={votingDisabled}
                         onClick={() => handleVote(poll.id, opt.id)}
                         className={`w-full text-left rounded-xl border p-3 relative overflow-hidden transition-colors ${
                           isMine
-                            ? 'border-[#f5b726] bg-[#f5b726]/10'
+                            ? 'border-[#f5b726] bg-[#f5b726]/12'
                             : 'border-stone-800 bg-black/45 hover:border-stone-600'
-                        } ${isClosed ? 'cursor-default' : 'cursor-pointer'}`}
+                        } ${votingDisabled ? 'cursor-default opacity-90' : 'cursor-pointer'}`}
                       >
                         <div
-                          className="absolute inset-y-0 left-0 bg-[#f5b726]/15 pointer-events-none transition-all duration-300"
+                          className="absolute inset-y-0 left-0 bg-[#f5b726]/16 pointer-events-none transition-all duration-300"
                           style={{ width: `${pct}%` }}
                         />
-                        <div className="relative z-10 flex items-center justify-between text-xs">
+                        <div className="relative z-10 flex items-center justify-between text-xs gap-2">
                           <span className="font-semibold text-white flex items-center gap-1.5">
-                            {isMine && <CheckCircle2 className="w-4 h-4 text-[#f5b726]" />}
-                            {opt.label}
+                            {isMine && <CheckCircle2 className="w-4 h-4 text-[#f5b726] shrink-0" />}
+                            <span>{opt.label}</span>
                           </span>
-                          <span className="font-mono-tabular text-stone-200">
+                          <span className="font-mono-tabular text-stone-200 shrink-0">
                             {votes} ({pct}%)
                           </span>
                         </div>
@@ -2044,15 +2258,21 @@ export const CommunityVotePage: React.FC = () => {
                   })}
                 </div>
 
-                {/* Final / Leading Results Summary */}
+                {/* Status Notice + Final / Leading Summary */}
                 <div className="pt-2 border-t border-stone-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-stone-400">
-                    {isClosed ? 'Final Result: ' : 'Current Leader: '}
-                    <strong className="text-[#fde68a]">
-                      {totalVotes === 0
-                        ? 'No votes cast yet'
-                        : `${leadingOption?.label} (${leadingOption?.votes || 0} votes)`}
-                    </strong>
+                    {isUpcoming ? (
+                      'Ballots unlock when the opening window begins.'
+                    ) : (
+                      <>
+                        {isClosed ? 'Final Outcome: ' : 'Current Leader: '}
+                        <strong className="text-[#fde68a]">
+                          {totalVotes === 0
+                            ? 'No votes cast yet'
+                            : `${leadingOption?.label} (${leadingOption?.votes || 0} votes)`}
+                        </strong>
+                      </>
+                    )}
                   </span>
                   {isAdmin && !isClosed && (
                     <button

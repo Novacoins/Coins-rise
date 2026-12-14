@@ -942,7 +942,19 @@ export const SupportPage: React.FC = () => {
 };
 
 export const SettingsPage: React.FC = () => {
-  const { user, updatePreferences, setTourOpen, integrations, iamSetupRequired, refreshSession, notify } = useCoinsRise();
+  const {
+    user,
+    firebaseUser,
+    updatePreferences,
+    setTourOpen,
+    integrations,
+    iamSetupRequired,
+    refreshSession,
+    notify,
+    navigate,
+    thirdPartyWidgetsConsent,
+    setThirdPartyWidgetsConsent,
+  } = useCoinsRise();
   const [retrying, setRetrying] = useState(false);
 
   const handleRetryConnection = async () => {
@@ -962,6 +974,25 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const handleClearSafeCache = () => {
+    try {
+      const safeKeys = [
+        'coinsrise_miniguide_redeem_v1',
+        'coinsrise_miniguide_community_v1',
+        'coinsrise_miniguide_achievement_v1',
+        'coinsrise_miniguide_crypto-market_v1',
+        'coinsrise_pending_ref',
+      ];
+      safeKeys.forEach((k) => localStorage.removeItem(k));
+      notify(
+        'success',
+        'Safe local UI cache cleared without affecting your Firebase session or CRT balance.'
+      );
+    } catch {
+      notify('error', 'Unable to clear browser local storage.');
+    }
+  };
+
   return (
     <div className="max-w-3xl mx-auto space-y-4">
       <div className="rounded-2xl bg-[#110e08] border border-[#f5b726]/45 p-5 space-y-4">
@@ -971,18 +1002,45 @@ export const SettingsPage: React.FC = () => {
         </h1>
 
         <div className="space-y-3">
-          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5">
+          {/* Notification Alerts */}
+          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5 gap-3">
+            <div>
+              <div className="text-sm font-semibold text-white flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[#f5b726]" />
+                Notifications &amp; Milestone Alerts
+              </div>
+              <div className="text-xs text-stone-400">
+                Receive alerts for tier unlocks, support replies, and reward milestones
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                updatePreferences({ notificationsEnabled: !(user?.notificationsEnabled ?? true) })
+              }
+              className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
+                user?.notificationsEnabled ?? true
+                  ? 'bg-[#f5b726] text-black'
+                  : 'bg-stone-800 text-stone-300'
+              }`}
+            >
+              {user?.notificationsEnabled ?? true ? 'Enabled' : 'Paused'}
+            </button>
+          </div>
+
+          {/* Mining Sound Effects */}
+          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5 gap-3">
             <div>
               <div className="text-sm font-semibold text-white flex items-center gap-2">
                 <Volume2 className="w-4 h-4 text-[#f5b726]" />
                 Mining Sound Effects
               </div>
-              <div className="text-xs text-stone-400">Pickaxe strike &amp; reward audio cues</div>
+              <div className="text-xs text-stone-400">Pickaxe strike &amp; CandleTap reward audio cues</div>
             </div>
             <button
               type="button"
               onClick={() => updatePreferences({ soundEnabled: !(user?.soundEnabled ?? true) })}
-              className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+              className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
                 user?.soundEnabled ?? true
                   ? 'bg-[#f5b726] text-black'
                   : 'bg-stone-800 text-stone-300'
@@ -992,7 +1050,8 @@ export const SettingsPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5">
+          {/* Reduced Motion */}
+          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5 gap-3">
             <div>
               <div className="text-sm font-semibold text-white">Reduced Motion</div>
               <div className="text-xs text-stone-400">Disables pickaxe swing, confetti, and continuous animations</div>
@@ -1000,7 +1059,7 @@ export const SettingsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => updatePreferences({ reducedMotion: !(user?.reducedMotion ?? false) })}
-              className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+              className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
                 user?.reducedMotion ? 'bg-[#f5b726] text-black' : 'bg-stone-800 text-stone-300'
               }`}
             >
@@ -1008,7 +1067,31 @@ export const SettingsPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5">
+          {/* Third-Party Chart Widgets Consent */}
+          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5 gap-3">
+            <div>
+              <div className="text-sm font-semibold text-white">Third-Party Market Widgets (TradingView)</div>
+              <div className="text-xs text-stone-400">
+                Allow loading external TradingView embedded charts &amp; cookies on Crypto Market
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !thirdPartyWidgetsConsent;
+                setThirdPartyWidgetsConsent(next);
+                notify('info', next ? 'TradingView chart widgets enabled.' : 'TradingView chart widgets disabled.');
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0 ${
+                thirdPartyWidgetsConsent ? 'bg-[#f5b726] text-black' : 'bg-stone-800 text-stone-300'
+              }`}
+            >
+              {thirdPartyWidgetsConsent ? 'Allowed' : 'Blocked'}
+            </button>
+          </div>
+
+          {/* Guided Tour */}
+          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5 gap-3">
             <div>
               <div className="text-sm font-semibold text-white">Guided Tour (12 Steps)</div>
               <div className="text-xs text-stone-400">Replay the Coins Rise first-visit walkthrough</div>
@@ -1016,24 +1099,93 @@ export const SettingsPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setTourOpen(true)}
-              className="px-4 py-2 rounded-xl border border-[#f5b726]/45 text-xs font-semibold text-[#fde68a] cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-[#f5b726]/45 text-xs font-semibold text-[#fde68a] cursor-pointer shrink-0"
             >
               Replay Tour
             </button>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5">
-            <div>
-              <div className="text-sm font-semibold text-white">Section Mini-Guides</div>
-              <div className="text-xs text-stone-400">Restore quick guides for Redeem, Community, Achievements &amp; Market</div>
+          {/* Restore Mini-Guides + Clear Safe Local Cache */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5 gap-2">
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-semibold text-white">Section Mini-Guides</div>
+                <div className="text-[11px] text-stone-400">Restore quick guides across pages</div>
+              </div>
+              <button
+                type="button"
+                onClick={resetMiniGuides}
+                className="px-3 py-2 rounded-xl border border-stone-700 text-xs font-semibold text-stone-200 cursor-pointer shrink-0"
+              >
+                Restore
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={resetMiniGuides}
-              className="px-4 py-2 rounded-xl border border-stone-700 text-xs font-semibold text-stone-200 cursor-pointer"
-            >
-              Restore Guides
-            </button>
+
+            <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 p-3.5 gap-2">
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-semibold text-white">Clear Safe Local Cache</div>
+                <div className="text-[11px] text-stone-400">Keeps auth &amp; CRT balance safe</div>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearSafeCache}
+                className="px-3 py-2 rounded-xl border border-stone-700 text-xs font-semibold text-stone-200 hover:border-[#f5b726]/50 cursor-pointer shrink-0"
+              >
+                Clear Cache
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Account Security & Auth Status */}
+        <div className="rounded-xl bg-[#0b0906] border border-[#f5b726]/35 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="space-y-1 min-w-0">
+            <div className="font-bold text-white flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              Account Session &amp; Recovery Status
+            </div>
+            <div className="text-stone-300">
+              Mode:{' '}
+              <strong className={user?.isAnonymous ? 'text-amber-300' : 'text-emerald-300'}>
+                {user?.isAnonymous ? 'Anonymous Session (Link Google in Profile for cross-device safety)' : `Linked (${user?.linkedEmail || 'Google Account'})`}
+              </strong>
+            </div>
+            <div className="text-[11px] text-stone-500 font-mono-tabular truncate">
+              UID: {firebaseUser?.uid || 'Connecting…'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('profile')}
+            className="px-3.5 py-2 rounded-xl bg-[#f5b726]/15 border border-[#f5b726]/50 text-[#fde68a] font-bold text-xs cursor-pointer shrink-0"
+          >
+            Manage Profile →
+          </button>
+        </div>
+
+        {/* Support & Legal Quick Access */}
+        <div className="rounded-xl bg-[#0b0906] border border-stone-800 p-4 space-y-2.5 text-xs">
+          <div className="font-bold text-white">Help, Support &amp; Legal Policies</div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {(
+              [
+                { route: 'support', label: 'Help & Support' },
+                { route: 'faq', label: 'FAQ (Sections A–L)' },
+                { route: 'privacy-policy', label: 'Privacy Policy' },
+                { route: 'cookie-policy', label: 'Cookie Policy' },
+                { route: 'risk-disclosure', label: 'Risk Disclosure' },
+                { route: 'terms-of-service', label: 'Terms of Service' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.route}
+                type="button"
+                onClick={() => navigate(item.route)}
+                className="px-3 py-2 rounded-lg bg-black/50 border border-stone-800 hover:border-[#f5b726]/55 text-stone-200 hover:text-[#fde68a] font-semibold text-left cursor-pointer transition-colors"
+              >
+                {item.label} →
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1146,6 +1298,7 @@ export const AdminPage: React.FC = () => {
   const [crtLabel, setCrtLabel] = useState(platformConfig.crtToUsdLabel);
   const [pollTitle, setPollTitle] = useState('');
   const [pollDesc, setPollDesc] = useState('');
+  const [pollOpensAt, setPollOpensAt] = useState('');
   const [pollClosesAt, setPollClosesAt] = useState('');
   const [pollOptions, setPollOptions] = useState('Yes - Support Proposal, No - Keep Current Policy');
   const [overview, setOverview] = useState<{ reports: any[]; auditLogs: any[] }>({ reports: [], auditLogs: [] });
@@ -1198,12 +1351,14 @@ export const AdminPage: React.FC = () => {
           title: pollTitle,
           question: pollTitle,
           description: pollDesc,
+          opensAt: pollOpensAt ? new Date(pollOpensAt).toISOString() : '',
           closesAt: pollClosesAt ? new Date(pollClosesAt).toISOString() : '',
           options: pollOptions.split(',').map((s) => s.trim()).filter(Boolean),
         }),
       });
       setPollTitle('');
       setPollDesc('');
+      setPollOpensAt('');
       setPollClosesAt('');
       notify('success', 'Community Vote proposal published!');
     } catch (err: any) {
@@ -1283,14 +1438,25 @@ export const AdminPage: React.FC = () => {
             placeholder="Comma-separated voting options"
             className="w-full bg-black/50 border border-stone-700 rounded-xl px-3 py-2 text-white"
           />
-          <div>
-            <label className="text-[11px] text-stone-400 block mb-1">Optional Closing Date</label>
-            <input
-              type="datetime-local"
-              value={pollClosesAt}
-              onChange={(e) => setPollClosesAt(e.target.value)}
-              className="w-full bg-black/50 border border-stone-700 rounded-xl px-3 py-2 text-white"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label className="text-[11px] text-stone-400 block mb-1">Optional Opening Date</label>
+              <input
+                type="datetime-local"
+                value={pollOpensAt}
+                onChange={(e) => setPollOpensAt(e.target.value)}
+                className="w-full bg-black/50 border border-stone-700 rounded-xl px-3 py-2 text-white"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-stone-400 block mb-1">Optional Closing Date</label>
+              <input
+                type="datetime-local"
+                value={pollClosesAt}
+                onChange={(e) => setPollClosesAt(e.target.value)}
+                className="w-full bg-black/50 border border-stone-700 rounded-xl px-3 py-2 text-white"
+              />
+            </div>
           </div>
           <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-500 text-black font-bold cursor-pointer">
             Publish Proposal
