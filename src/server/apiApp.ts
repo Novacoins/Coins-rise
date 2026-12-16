@@ -18,6 +18,7 @@ import {
   CandleTapColor,
   CandleTapDirection,
   CandleTapPairConfig,
+  CHALLENGE_CRYPTO_PAIRS,
   computeServerAuthoritativeSettlement,
   DAILY_RESET_TIMEZONE,
   DAILY_TAP_LIMIT,
@@ -25,11 +26,16 @@ import {
   getAfricaLagosDateKey,
   getCountryByCode,
   getDailyRewardForDay,
+  getMarketChallengeDef,
   getVerificationBadgeForCount,
   getYesterdayAfricaLagosDateKey,
   isValidAvatarId,
   isValidSupportCategory,
   MARKET_ASSET_IDS,
+  MARKET_CHALLENGE_REWARD_CRT,
+  MARKET_CHALLENGES_CATALOG,
+  MarketChallengeDef,
+  MarketChallengeId,
   MAX_COMMUNITY_IMAGES_PER_DAY,
   MiningTier,
   percentOfCrtExact,
@@ -2269,6 +2275,865 @@ export function createApiApp(): Express {
         return res.status(429).json({
           error: 'DAILY_CANDLETAP_LIMIT',
           message: `Daily CandleTap limit (${CANDLETAP_DAILY_ROUND_LIMIT} rounds) reached.`,
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 4d-mc. Six Interactive Market Challenges: helpers, live market feed, round open & resolve
+  interface LiveChallengeCoinSnapshot {
+    id: string;
+    symbol: string;
+    name: string;
+    pairLabel: string;
+    priceDecimals: number;
+    price: number;
+    change1h: number;
+    change24h: number;
+    sparkline: number[];
+    updatedAt: string;
+    dataSource: string;
+  }
+
+  let challengesLiveCache: { fetchedAt: number; coins: LiveChallengeCoinSnapshot[] } | null = null;
+
+  function resolveValidMarketChallenge(rawId: unknown): MarketChallengeDef | null {
+    const clean = typeof rawId === 'string' ? rawId.trim().toLowerCase() : '';
+    return MARKET_CHALLENGES_CATALOG.find((c) => c.id === clean || c.route === clean) || null;
+  }
+
+  async function fetchLiveChallengesMarket(forceFresh = false): Promise<LiveChallengeCoinSnapshot[]> {
+    const nowMs = Date.now();
+    if (!forceFresh && challengesLiveCache && nowMs - challengesLiveCache.fetchedAt < 18_000) {
+      return challengesLiveCache.coins;
+    }
+
+    const cgKey = process.env.COINGECKO_API_KEY?.trim();
+    const ids = CHALLENGE_CRYPTO_PAIRS.map((p) => p.id).join(',');
+    let cgAssets: any[] = [];
+
+    try {
+      const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
+        ids
+      )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=1h,24h`;
+      const headers: Record<string, string> = { accept: 'application/json' };
+      if (cgKey) headers['x-cg-demo-api-key'] = cgKey;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      let resp = await fetch(url, { headers, signal: controller.signal }).finally(() =>
+        clearTimeout(timer)
+      );
+
+      if (!resp.ok && cgKey && (resp.status === 401 || resp.status === 403 || resp.status === 400)) {
+        const proUrl = `https://pro-api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
+          ids
+        )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=1h,24h`;
+        resp = await fetch(proUrl, {
+          headers: { accept: 'application/json', 'x-cg-pro-api-key': cgKey },
+        });
+      }
+
+      if (resp.ok) {
+        const parsed = (await resp.json()) as any[];
+        if (Array.isArray(parsed)) cgAssets = parsed;
+      }
+    } catch {
+      // Fallback to Coinbase per-asset enrichment below
+    }
+
+    const cgMap = new Map<string, any>();
+    const effectiveCgAssets = cgAssets.length > 0 ? cgAssets : (marketCache?.assets || []);
+    effectiveCgAssets.forEach((a) => {
+      if (a && typeof a.id === 'string') cgMap.set(a.id, a);
+    });
+
+    const settledCoins = await Promise.all(
+      CHALLENGE_CRYPTO_PAIRS.map(async (pair): Promise<LiveChallengeCoinSnapshot | null> => {
+        const cg = cgMap.get(pair.id);
+        const [spot, candles] = await Promise.all([
+          pair.symbol !== 'BNB'
+            ? fetchCoinbaseSpotPrice(
+                {
+                  id: pair.id as any,
+                  symbol: pair.symbol,
+                  pairLabel: pair.pairLabel,
+                  coinbaseProduct: pair.coinbaseProduct,
+                  priceDecimals: pair.priceDecimals,
+                },
+                forceFresh
+              )
+            : Promise.resolve(null),
+          pair.symbol !== 'BNB'
+            ? fetchCoinbaseOhlcCandles({
+                id: pair.id as any,
+                symbol: pair.symbol,
+                pairLabel: pair.pairLabel,
+                coinbaseProduct: pair.coinbaseProduct,
+                priceDecimals: pair.priceDecimals,
+              })
+            : Promise.resolve(null),
+        ]);
+
+        const cgPrice = Number(cg?.current_price);
+        const price =
+          spot && Number.isFinite(spot.price) && spot.price > 0
+            ? spot.price
+            : Number.isFinite(cgPrice) && cgPrice > 0
+              ? roundMarketPrice(cgPrice, pair.priceDecimals)
+              : 0;
+
+        if (!Number.isFinite(price) || price <= 0) return null;
+
+        let change1h: number | null = null;
+        if (candles && candles.length >= 8) {
+          const oldest = candles[0].open;
+          if (Number.isFinite(oldest) && oldest > 0) {
+            change1h = Math.round(((price - oldest) / oldest) * 10_000) / 100;
+          }
+        }
+        const cg1h = Number(cg?.price_change_percentage_1h_in_currency);
+        if (change1h === null && Number.isFinite(cg1h)) {
+          change1h = Math.round(cg1h * 100) / 100;
+        }
+        const cg24h = Number(cg?.price_change_percentage_24h);
+        const change24h = Number.isFinite(cg24h) ? Math.round(cg24h * 100) / 100 : change1h ?? 0;
+        if (change1h === null) {
+          change1h = change24h;
+        }
+
+        const rawSpark = Array.isArray(cg?.sparkline_in_7d?.price)
+          ? (cg.sparkline_in_7d.price as any[])
+              .slice(-18)
+              .map((v) => Number(v))
+              .filter((v) => Number.isFinite(v) && v > 0)
+          : [];
+        const candleSpark = candles
+          ? candles.slice(-18).map((c) => c.close)
+          : [];
+        const sparkline =
+          candleSpark.length >= 6
+            ? candleSpark
+            : rawSpark.length >= 6
+              ? rawSpark
+              : [price];
+
+        const dataSource = spot && cg ? 'CoinGecko + Coinbase Live' : spot ? 'Coinbase Live Spot' : 'CoinGecko Live Market';
+
+        return {
+          id: pair.id,
+          symbol: pair.symbol,
+          name: pair.name,
+          pairLabel: pair.pairLabel,
+          priceDecimals: pair.priceDecimals,
+          price,
+          change1h,
+          change24h,
+          sparkline,
+          updatedAt: new Date(spot?.fetchedAt || nowMs).toISOString(),
+          dataSource,
+        };
+      })
+    );
+
+    const validCoins = settledCoins.filter((c): c is LiveChallengeCoinSnapshot => c !== null);
+    if (validCoins.length < 4) {
+      throw new Error('MARKET_DATA_UNAVAILABLE');
+    }
+
+    challengesLiveCache = { fetchedAt: Date.now(), coins: validCoins };
+    return validCoins;
+  }
+
+  function buildMarketPulseRoundData() {
+    const colors: CandleTapColor[] = ['green', 'red', 'gold'];
+    const lockedWinner = colors[crypto.randomInt(colors.length)];
+    const otherColors = colors.filter((c) => c !== lockedWinner);
+    const totalBars = 16;
+    const activeStart = 10;
+    const lockedHighestIndex = activeStart + crypto.randomInt(5);
+
+    const availableSlots: number[] = [];
+    for (let i = activeStart; i < totalBars; i++) {
+      if (i !== lockedHighestIndex) availableSlots.push(i);
+    }
+    const runnerA = availableSlots[crypto.randomInt(availableSlots.length)];
+    const remaining = availableSlots.filter((x) => x !== runnerA);
+    const runnerB = remaining[crypto.randomInt(remaining.length)];
+
+    const floorBase = 1000;
+    const totalRise = 120;
+    const nowMs = Date.now();
+    const candles: CandleBar[] = [];
+
+    for (let i = 0; i < totalBars; i++) {
+      let col: CandleTapColor;
+      let peakRatio: number;
+      if (i === lockedHighestIndex) {
+        col = lockedWinner;
+        peakRatio = 1.0;
+      } else if (i === runnerA) {
+        col = otherColors[0];
+        peakRatio = 0.82 + crypto.randomInt(7) / 100;
+      } else if (i === runnerB) {
+        col = otherColors[1];
+        peakRatio = 0.8 + crypto.randomInt(8) / 100;
+      } else {
+        col = colors[(i + crypto.randomInt(3)) % colors.length];
+        peakRatio = (i >= activeStart ? 0.42 : 0.32) + crypto.randomInt(36) / 100;
+      }
+
+      const barHigh = roundMarketPrice(floorBase + totalRise * peakRatio, 2);
+      const bodyHeight = totalRise * (0.24 + crypto.randomInt(16) / 100);
+      const upperWick = totalRise * (i === lockedHighestIndex ? 0.06 : 0.07 + crypto.randomInt(6) / 100);
+      const lowerWick = totalRise * (0.05 + crypto.randomInt(6) / 100);
+      const bodyTop = barHigh - upperWick;
+      const bodyBottom = Math.max(floorBase + 6, bodyTop - bodyHeight);
+      const barLow = Math.max(floorBase, roundMarketPrice(bodyBottom - lowerWick, 2));
+      const open = roundMarketPrice(col === 'red' ? bodyTop : bodyBottom, 2);
+      const close = roundMarketPrice(col === 'red' ? bodyBottom : bodyTop, 2);
+
+      candles.push({
+        id: `mp_${nowMs.toString(36)}_${i}`,
+        timeLabel: formatUtcMinuteLabel(nowMs - (totalBars - 1 - i) * 60_000),
+        open,
+        high: Math.max(barHigh, open, close),
+        low: Math.min(barLow, open, close),
+        close,
+        color: col,
+      });
+    }
+
+    const maxOtherHigh = candles.reduce(
+      (mx, c, idx) => (idx === lockedHighestIndex ? mx : Math.max(mx, c.high)),
+      0
+    );
+    if (candles[lockedHighestIndex].high <= maxOtherHigh + 5) {
+      candles[lockedHighestIndex].high = roundMarketPrice(maxOtherHigh + 9, 2);
+    }
+
+    return {
+      lockedWinner,
+      payload: {
+        candles,
+        peakCandleId: candles[lockedHighestIndex].id,
+      },
+      summaryText: `Highest candle: ${lockedWinner.toUpperCase()} (${candles[lockedHighestIndex].high.toFixed(2)})`,
+    };
+  }
+
+  function buildCandleMomentumRoundData() {
+    const colors: CandleTapColor[] = ['green', 'red', 'gold'];
+    const lockedWinner = colors[crypto.randomInt(colors.length)];
+    const runnerUps = colors.filter((c) => c !== lockedWinner);
+    const wickDecoyColor = runnerUps[crypto.randomInt(runnerUps.length)];
+
+    const targetGainPct: Record<CandleTapColor, number> = {
+      green: 0,
+      red: 0,
+      gold: 0,
+    };
+    targetGainPct[lockedWinner] = Math.round((3.45 + crypto.randomInt(135) / 100) * 100) / 100; // +3.45% .. +4.80%
+    targetGainPct[runnerUps[0]] = Math.round((1.25 + crypto.randomInt(95) / 100) * 100) / 100; // +1.25% .. +2.20%
+    targetGainPct[runnerUps[1]] = Math.round((0.35 + crypto.randomInt(65) / 100) * 100) / 100; // +0.35% .. +1.00%
+
+    const nowMs = Date.now();
+    const totalBars = 15;
+    const candles: Array<CandleBar & { momentumPct: number }> = [];
+
+    for (let i = 0; i < totalBars; i++) {
+      const col = colors[i % 3];
+      const baseOpen = 100 + (i % 5) * 1.4;
+      const colPct = targetGainPct[col];
+      const jitter = ((i % 3) - 1) * 0.14;
+      const barPct = Math.max(0.15, colPct + jitter);
+      const open = roundMarketPrice(baseOpen, 2);
+      const close = roundMarketPrice(open * (1 + barPct / 100), 2);
+      const isDecoyWick = col === wickDecoyColor && i >= 9;
+      const high = roundMarketPrice(close + (isDecoyWick ? 4.4 : 0.75 + crypto.randomInt(60) / 100), 2);
+      const low = roundMarketPrice(open - (0.45 + crypto.randomInt(50) / 100), 2);
+
+      candles.push({
+        id: `cm_${nowMs.toString(36)}_${i}`,
+        timeLabel: formatUtcMinuteLabel(nowMs - (totalBars - 1 - i) * 60_000),
+        open,
+        high,
+        low,
+        close,
+        color: col,
+        momentumPct: Math.round(((close - open) / open) * 10_000) / 100,
+      });
+    }
+
+    const avgMomentumByColor: Record<CandleTapColor, number> = {
+      green: 0,
+      red: 0,
+      gold: 0,
+    };
+    for (const col of colors) {
+      const group = candles.filter((c) => c.color === col);
+      const avg = group.reduce((sum, b) => sum + b.momentumPct, 0) / Math.max(1, group.length);
+      avgMomentumByColor[col] = Math.round(avg * 100) / 100;
+    }
+
+    return {
+      lockedWinner,
+      payload: {
+        candles,
+      },
+      revealMetrics: {
+        formula: '(Close − Open) ÷ Open × 100',
+        scores: avgMomentumByColor,
+      },
+      summaryText: `${lockedWinner.toUpperCase()} led upward momentum (+${avgMomentumByColor[lockedWinner].toFixed(2)}%)`,
+    };
+  }
+
+  function buildThreeColourRaceRoundData() {
+    const colors: CandleTapColor[] = ['green', 'red', 'gold'];
+    const lockedWinner = colors[crypto.randomInt(colors.length)];
+    const runners = colors.filter((c) => c !== lockedWinner);
+
+    const levels: Record<CandleTapColor, number> = { green: 60, red: 60, gold: 60 };
+    levels[lockedWinner] = 84 + crypto.randomInt(10); // 84..93
+    levels[runners[0]] = 67 + crypto.randomInt(10); // 67..76
+    levels[runners[1]] = 50 + crypto.randomInt(12); // 50..61
+
+    return {
+      lockedWinner,
+      payload: {
+        towers: colors.map((color) => ({
+          color,
+          level: levels[color],
+          velocity: Math.round((0.8 + (levels[color] - 50) * 0.06) * 100) / 100,
+        })),
+      },
+      revealMetrics: {
+        levels,
+      },
+      summaryText: `${lockedWinner.toUpperCase()} led the race (${levels[lockedWinner]} pts)`,
+    };
+  }
+
+  function buildMarketWaveRoundData() {
+    const colors: CandleTapColor[] = ['green', 'red', 'gold'];
+    const lockedWinner = colors[crypto.randomInt(colors.length)];
+    const runners = colors.filter((c) => c !== lockedWinner);
+
+    const peaks: Record<CandleTapColor, number> = { green: 60, red: 60, gold: 60 };
+    peaks[lockedWinner] = 85 + crypto.randomInt(9); // 85..93
+    peaks[runners[0]] = 65 + crypto.randomInt(10); // 65..74
+    peaks[runners[1]] = 47 + crypto.randomInt(12); // 47..58
+
+    return {
+      lockedWinner,
+      payload: {
+        waves: colors.map((color, idx) => ({
+          color,
+          peakLevel: peaks[color],
+          phaseOffset: idx * 1.45 + crypto.randomInt(50) / 100,
+          frequency: 0.9 + idx * 0.18,
+        })),
+      },
+      revealMetrics: {
+        peaks,
+      },
+      summaryText: `${lockedWinner.toUpperCase()} wave reached highest crest (${peaks[lockedWinner]}%)`,
+    };
+  }
+
+  // Summary across all 6 market challenges (per-challenge daily stats in Africa/Lagos)
+  app.get('/api/challenges/summary', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const todayKey = getAfricaLagosDateKey();
+    try {
+      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      const data = userSnap.exists ? userSnap.data()! : {};
+      const statsMap = (data.challengeStats || {}) as Record<string, any>;
+
+      const challenges = MARKET_CHALLENGES_CATALOG.map((def) => {
+        const entry = statsMap[def.id] || {};
+        const dailyUsed = entry.dateKey === todayKey ? Number(entry.roundsToday || 0) : 0;
+        const totalWins = Number(entry.wins || 0);
+        return {
+          challengeId: def.id,
+          route: def.route,
+          title: def.title,
+          rewardCrt: def.rewardCrt,
+          dailyUsed,
+          dailyLimit: def.dailyLimit,
+          remainingToday: Math.max(0, def.dailyLimit - dailyUsed),
+          totalWins,
+        };
+      });
+
+      return res.json({ dateKey: todayKey, challenges });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // Live real cryptocurrency market feed endpoint for Challenges 4 & 6
+  app.get('/api/challenges/live-market', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const forceFresh = req.query?.fresh === '1';
+    try {
+      const coins = await fetchLiveChallengesMarket(forceFresh);
+      return res.json({
+        coins,
+        updatedAt: coins[0]?.updatedAt || new Date().toISOString(),
+        dataSource: coins[0]?.dataSource || 'CoinGecko + Coinbase Live',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MARKET_DATA_UNAVAILABLE') {
+        return res.status(503).json({
+          error: 'MARKET_DATA_UNAVAILABLE',
+          message:
+            'Live cryptocurrency market prices are temporarily unavailable. Please retry in a moment.',
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // Per-challenge isolated daily counter & recent round history
+  app.get('/api/challenges/:challengeId/status', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const def = resolveValidMarketChallenge(req.params.challengeId);
+    if (!def) {
+      return res.status(404).json({ error: 'CHALLENGE_NOT_FOUND', message: 'Unknown challenge ID.' });
+    }
+    const todayKey = getAfricaLagosDateKey();
+
+    try {
+      const [userSnap, roundsSnap] = await Promise.all([
+        adminDb.doc(`users/${uid}`).get(),
+        adminDb
+          .collection(`users/${uid}/challenges/${def.id}/rounds`)
+          .orderBy('createdAtMs', 'desc')
+          .limit(18)
+          .get(),
+      ]);
+
+      const data = userSnap.exists ? userSnap.data()! : {};
+      const entry = (data.challengeStats && data.challengeStats[def.id]) || {};
+      const dailyUsed = entry.dateKey === todayKey ? Number(entry.roundsToday || 0) : 0;
+      const totalWins = Number(entry.wins || 0);
+
+      const recentRounds = roundsSnap.docs
+        .map((d) => d.data())
+        .filter((r) => r.status === 'won' || r.status === 'lost')
+        .slice(0, 10)
+        .map((r) => ({
+          roundId: String(r.roundId || ''),
+          challengeId: def.id,
+          challengeName: def.title,
+          status: r.status as 'won' | 'lost',
+          selectedAnswer: String(r.selectedAnswer || ''),
+          correctAnswer: String(r.correctAnswer || ''),
+          awardedCrt: Number(r.awardedCrt || 0),
+          resolvedAt: String(r.resolvedAt || ''),
+          summaryText: String(r.summaryText || ''),
+        }));
+
+      return res.json({
+        challengeId: def.id,
+        challengeName: def.title,
+        dailyUsed,
+        dailyLimit: def.dailyLimit,
+        remainingToday: Math.max(0, def.dailyLimit - dailyUsed),
+        rewardCrt: def.rewardCrt,
+        totalWins,
+        recentRounds,
+      });
+    } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // Open a new server-locked Market Challenge round (never exposes lockedWinner in JSON response)
+  app.post('/api/challenges/round', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const def = resolveValidMarketChallenge(req.body?.challengeId);
+    if (!def) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid market challenge ID.' });
+    }
+    if (!checkRateLimit(`mc_round:${uid}:${def.id}`, 100, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Please pause briefly before starting another challenge round.',
+      });
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const todayKey = getAfricaLagosDateKey(new Date(nowMs));
+
+    try {
+      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      if (!userSnap.exists) {
+        return res.status(404).json({ error: 'PROFILE_NOT_FOUND', message: 'User profile not found.' });
+      }
+
+      const data = userSnap.data()!;
+      const entry = (data.challengeStats && data.challengeStats[def.id]) || {};
+      const dailyUsed = entry.dateKey === todayKey ? Number(entry.roundsToday || 0) : 0;
+
+      if (dailyUsed >= def.dailyLimit) {
+        return res.status(429).json({
+          error: 'DAILY_CHALLENGE_LIMIT',
+          message: `Daily limit (${def.dailyLimit} rounds) reached for ${def.title}. Resets at 00:00 ${DAILY_RESET_TIMEZONE}.`,
+        });
+      }
+
+      let lockedWinner = '';
+      let payload: Record<string, any> = {};
+      let revealMetrics: Record<string, any> = {};
+      let summaryText = '';
+      let dataSource = def.dataNotice;
+      let marketUpdatedAt = nowIso;
+
+      if (def.id === 'market_pulse') {
+        const built = buildMarketPulseRoundData();
+        lockedWinner = built.lockedWinner;
+        payload = built.payload;
+        summaryText = built.summaryText;
+      } else if (def.id === 'candle_momentum') {
+        const built = buildCandleMomentumRoundData();
+        lockedWinner = built.lockedWinner;
+        payload = built.payload;
+        revealMetrics = built.revealMetrics;
+        summaryText = built.summaryText;
+      } else if (def.id === 'three_colour_race') {
+        const built = buildThreeColourRaceRoundData();
+        lockedWinner = built.lockedWinner;
+        payload = built.payload;
+        revealMetrics = built.revealMetrics;
+        summaryText = built.summaryText;
+      } else if (def.id === 'market_wave') {
+        const built = buildMarketWaveRoundData();
+        lockedWinner = built.lockedWinner;
+        payload = built.payload;
+        revealMetrics = built.revealMetrics;
+        summaryText = built.summaryText;
+      } else if (def.id === 'crypto_surge' || def.id === 'multi_crypto_race') {
+        const allCoins = await fetchLiveChallengesMarket(false);
+        const selectedCoins =
+          def.id === 'multi_crypto_race'
+            ? allCoins.slice(0, 6)
+            : allCoins.slice(0, 7);
+        if (selectedCoins.length < 4) {
+          throw new Error('MARKET_DATA_UNAVAILABLE');
+        }
+
+        // Strict top gainer by verified 1h percentage movement (deterministic tie-break by 24h)
+        const ranked = [...selectedCoins].sort((a, b) => {
+          if (Math.abs(b.change1h - a.change1h) > 0.0001) return b.change1h - a.change1h;
+          return b.change24h - a.change24h;
+        });
+        const leader = ranked[0];
+        lockedWinner = leader.symbol.toUpperCase();
+        marketUpdatedAt = selectedCoins[0].updatedAt;
+        dataSource = selectedCoins[0].dataSource;
+
+        // Public payload intentionally gives real spot prices, 24h directional context & normalized sparklines
+        // without pre-sorting or exposing exact 1h % rankings prior to user selection.
+        payload = {
+          windowLabel: `60m Observation Window ending ${new Date(nowMs).toISOString().slice(11, 19)} UTC`,
+          coins: selectedCoins.map((c) => {
+            const first = c.sparkline[0] || c.price;
+            const normalizedCurve = c.sparkline.map((pt) =>
+              first > 0 ? Math.round(((pt - first) / first) * 10_000) / 100 : 0
+            );
+            return {
+              id: c.id,
+              symbol: c.symbol,
+              name: c.name,
+              pairLabel: c.pairLabel,
+              priceDecimals: c.priceDecimals,
+              price: c.price,
+              change24h: c.change24h,
+              sparkline: c.sparkline,
+              normalizedCurve,
+              updatedAt: c.updatedAt,
+            };
+          }),
+        };
+
+        revealMetrics = {
+          windowLabel: payload.windowLabel,
+          rankings: ranked.map((c) => ({
+            symbol: c.symbol,
+            name: c.name,
+            price: c.price,
+            priceDecimals: c.priceDecimals,
+            change1h: c.change1h,
+            change24h: c.change24h,
+          })),
+        };
+        summaryText = `${leader.symbol} led (${leader.change1h >= 0 ? '+' : ''}${leader.change1h.toFixed(2)}% 1h)`;
+      }
+
+      const roundId = `mc_${def.id}_${nowMs.toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
+      await adminDb.doc(`users/${uid}/challenges/${def.id}/rounds/${roundId}`).set({
+        roundId,
+        userId: uid,
+        challengeId: def.id,
+        challengeName: def.title,
+        status: 'open',
+        dateKey: todayKey,
+        lockedWinner,
+        revealMetrics,
+        summaryText,
+        dataMode: def.dataMode,
+        dataSource,
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + 10 * 60_000,
+      });
+
+      return res.json({
+        roundId,
+        challengeId: def.id,
+        challengeName: def.title,
+        question: def.question,
+        dataMode: def.dataMode,
+        dataSource,
+        marketUpdatedAt,
+        rewardCrt: def.rewardCrt,
+        dailyUsed,
+        dailyLimit: def.dailyLimit,
+        remainingToday: Math.max(0, def.dailyLimit - dailyUsed),
+        createdAtMs: nowMs,
+        payload,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MARKET_DATA_UNAVAILABLE') {
+        return res.status(503).json({
+          error: 'MARKET_DATA_UNAVAILABLE',
+          message: 'Live cryptocurrency market prices are temporarily unavailable. Please retry shortly.',
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // Resolve a Market Challenge round atomically in Firestore
+  app.post('/api/challenges/resolve', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const def = resolveValidMarketChallenge(req.body?.challengeId);
+    const roundId = sanitizeText(req.body?.roundId, 80);
+    const rawSelection = sanitizeText(req.body?.selection, 24);
+
+    if (!def) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid market challenge ID.' });
+    }
+    if (!roundId || !/^[a-zA-Z0-9_-]{8,80}$/.test(roundId)) {
+      return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid round ID.' });
+    }
+
+    const isLiveCrypto = def.id === 'crypto_surge' || def.id === 'multi_crypto_race';
+    let normalizedSelection = '';
+    if (isLiveCrypto) {
+      const upper = rawSelection.toUpperCase().replace(/[^A-Z]/g, '');
+      const validSymbols = CHALLENGE_CRYPTO_PAIRS.map((p) => p.symbol);
+      if (!validSymbols.includes(upper as any)) {
+        return res.status(400).json({
+          error: 'BAD_REQUEST',
+          message: 'Selection must be a valid supported cryptocurrency symbol.',
+        });
+      }
+      normalizedSelection = upper;
+    } else {
+      const lower = rawSelection.toLowerCase();
+      if (lower !== 'green' && lower !== 'red' && lower !== 'gold') {
+        return res.status(400).json({
+          error: 'BAD_REQUEST',
+          message: 'Selection must be green, red, or gold.',
+        });
+      }
+      normalizedSelection = lower;
+    }
+
+    if (!checkRateLimit(`mc_resolve:${uid}`, 120, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many submissions. Please wait briefly.',
+      });
+    }
+
+    try {
+      const settleNowMs = Date.now();
+      const nowIso = new Date(settleNowMs).toISOString();
+      const todayKey = getAfricaLagosDateKey(new Date(settleNowMs));
+
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const roundRef = adminDb.doc(`users/${uid}/challenges/${def.id}/rounds/${roundId}`);
+        const ledgerDocId = `challenge_${def.id}_${roundId}`;
+        const ledgerRef = adminDb.collection(`users/${uid}/ledger`).doc(ledgerDocId);
+
+        const [userSnap, roundSnap, ledgerSnap] = await Promise.all([
+          tx.get(userRef),
+          tx.get(roundRef),
+          tx.get(ledgerRef),
+        ]);
+
+        if (!userSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+        if (!roundSnap.exists) throw new Error('ROUND_NOT_FOUND');
+
+        const round = roundSnap.data()!;
+        if (round.userId !== uid) throw new Error('FORBIDDEN');
+        if (round.status === 'won' || round.status === 'lost' || ledgerSnap.exists) {
+          throw new Error('ALREADY_RESOLVED');
+        }
+        if (settleNowMs > Number(round.expiresAtMs || 0)) {
+          throw new Error('ROUND_EXPIRED');
+        }
+
+        const data = userSnap.data()!;
+        const statsMap = { ...(data.challengeStats || {}) };
+        const prevEntry = statsMap[def.id] || {};
+        const todayRounds = prevEntry.dateKey === todayKey ? Number(prevEntry.roundsToday || 0) : 0;
+        if (todayRounds >= def.dailyLimit) {
+          throw new Error('DAILY_LIMIT');
+        }
+
+        const lockedWinner = String(round.lockedWinner || '');
+        const won = normalizedSelection === lockedWinner;
+        const awardedCrt = won ? def.rewardCrt : 0;
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = won ? addCrtExact(prevBalance, def.rewardCrt) : prevBalance;
+
+        const preparedRef =
+          won && data.invitedBy
+            ? await readReferralCommissionStateTx(tx, {
+                referredUid: uid,
+                inviterUid: data.invitedBy,
+                eligibleAmount: def.rewardCrt,
+                sourceEventId: ledgerDocId,
+                qualifiesReferral: true,
+                description: `5% commission from referred miner ${def.title} win`,
+              })
+            : null;
+
+        const achMeta = won
+          ? await evaluateAchievementsTx(
+              tx,
+              uid,
+              {
+                miningActions: data.miningActions || 1,
+                tapCount: data.tapCount || 0,
+                dailyStreak: data.dailyStreak || 0,
+                distinctVisitDays: data.distinctVisitDays || 1,
+                successfulReferrals: data.successfulReferrals || 0,
+                approvedCommunityMessages: data.approvedCommunityMessages || 0,
+                tier: (data.tier as MiningTier) || 'plus2',
+                crtBalance: nextBalance,
+              },
+              existingUnlockedIds,
+              nowIso
+            )
+          : null;
+
+        tx.update(roundRef, {
+          status: won ? 'won' : 'lost',
+          selectedAnswer: normalizedSelection,
+          correctAnswer: lockedWinner,
+          awardedCrt,
+          resolvedAt: nowIso,
+        });
+
+        const nextDailyUsed = todayRounds + 1;
+        const nextWins = Number(prevEntry.wins || 0) + (won ? 1 : 0);
+        statsMap[def.id] = {
+          dateKey: todayKey,
+          roundsToday: nextDailyUsed,
+          wins: nextWins,
+          lastPlayedAt: nowIso,
+        };
+
+        const userUpdates: Record<string, unknown> = {
+          challengeStats: statsMap,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
+        if (won && achMeta) {
+          userUpdates.crtBalance = nextBalance;
+          userUpdates.completedAchievementsCount = achMeta.unlockedCount;
+          userUpdates.verificationBadgeTier = achMeta.verificationBadgeTier;
+        }
+
+        tx.update(userRef, userUpdates);
+
+        if (won) {
+          tx.set(ledgerRef, {
+            transactionId: ledgerRef.id,
+            userId: uid,
+            eventType: 'market_challenge_reward',
+            challengeId: def.id,
+            challengeName: def.title,
+            roundId,
+            selectedAnswer: normalizedSelection.toUpperCase(),
+            correctAnswer: lockedWinner.toUpperCase(),
+            rewardAmount: def.rewardCrt,
+            amount: def.rewardCrt,
+            timestamp: nowIso,
+            sourceId: roundId,
+            status: 'verified',
+            description: `${def.title} Win (Picked ${normalizedSelection.toUpperCase()} · +${def.rewardCrt} CRT)`,
+            previousBalance: prevBalance,
+            newBalance: nextBalance,
+            balanceAfter: nextBalance,
+          });
+          writeReferralCommissionTx(tx, preparedRef, nowIso);
+        }
+
+        return {
+          roundId,
+          challengeId: def.id,
+          challengeName: def.title,
+          status: won ? ('won' as const) : ('lost' as const),
+          won,
+          selectedAnswer: normalizedSelection.toUpperCase(),
+          correctAnswer: lockedWinner.toUpperCase(),
+          awardedCrt,
+          crtBalance: nextBalance,
+          dailyUsed: nextDailyUsed,
+          dailyLimit: def.dailyLimit,
+          remainingToday: Math.max(0, def.dailyLimit - nextDailyUsed),
+          totalWins: nextWins,
+          revealMetrics: round.revealMetrics || {},
+          summaryText: String(round.summaryText || ''),
+          dataSource: String(round.dataSource || def.dataNotice),
+          resolvedAt: nowIso,
+        };
+      });
+
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ROUND_NOT_FOUND') {
+        return res.status(404).json({ error: 'ROUND_NOT_FOUND', message: 'Challenge round not found.' });
+      }
+      if (msg === 'FORBIDDEN') {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'You cannot settle another user’s round.' });
+      }
+      if (msg === 'ALREADY_RESOLVED') {
+        return res.status(409).json({ error: 'ALREADY_RESOLVED', message: 'This round has already been settled.' });
+      }
+      if (msg === 'ROUND_EXPIRED') {
+        return res.status(410).json({ error: 'ROUND_EXPIRED', message: 'This round expired. Start a new round.' });
+      }
+      if (msg === 'DAILY_LIMIT') {
+        return res.status(429).json({
+          error: 'DAILY_CHALLENGE_LIMIT',
+          message: `Daily limit (${def.dailyLimit} rounds) reached for ${def.title}.`,
         });
       }
       return handleFirestoreAdminError(err, res);

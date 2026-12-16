@@ -6,6 +6,13 @@ export type PageRoute =
   | 'history'
   | 'daily-reward'
   | 'candletap'
+  | 'market-challenges'
+  | 'challenge-market-pulse'
+  | 'challenge-candle-momentum'
+  | 'challenge-three-colour-race'
+  | 'challenge-crypto-surge'
+  | 'challenge-market-wave'
+  | 'challenge-multi-crypto-race'
   | 'achievement'
   | 'tasks'
   | 'mining-boost'
@@ -132,6 +139,188 @@ export interface CandleTapRoundSummary {
   entryPrice: number;
   settlementPrice: number;
   resolvedAt: string;
+}
+
+export const MARKET_CHALLENGE_REWARD_CRT = 5;
+
+export type MarketChallengeId =
+  | 'market_pulse'
+  | 'candle_momentum'
+  | 'three_colour_race'
+  | 'crypto_surge'
+  | 'market_wave'
+  | 'multi_crypto_race';
+
+export type MarketChallengeRoute =
+  | 'challenge-market-pulse'
+  | 'challenge-candle-momentum'
+  | 'challenge-three-colour-race'
+  | 'challenge-crypto-surge'
+  | 'challenge-market-wave'
+  | 'challenge-multi-crypto-race';
+
+export interface MarketChallengeCryptoConfig {
+  id: 'bitcoin' | 'ethereum' | 'solana' | 'ripple' | 'dogecoin' | 'binancecoin' | 'litecoin';
+  symbol: 'BTC' | 'ETH' | 'SOL' | 'XRP' | 'DOGE' | 'BNB' | 'LTC';
+  name: string;
+  pairLabel: string;
+  coinbaseProduct: string;
+  priceDecimals: number;
+}
+
+export const CHALLENGE_CRYPTO_PAIRS: MarketChallengeCryptoConfig[] = [
+  { id: 'bitcoin', symbol: 'BTC', name: 'Bitcoin', pairLabel: 'BTC / USD', coinbaseProduct: 'BTC-USD', priceDecimals: 2 },
+  { id: 'ethereum', symbol: 'ETH', name: 'Ethereum', pairLabel: 'ETH / USD', coinbaseProduct: 'ETH-USD', priceDecimals: 2 },
+  { id: 'solana', symbol: 'SOL', name: 'Solana', pairLabel: 'SOL / USD', coinbaseProduct: 'SOL-USD', priceDecimals: 2 },
+  { id: 'ripple', symbol: 'XRP', name: 'XRP', pairLabel: 'XRP / USD', coinbaseProduct: 'XRP-USD', priceDecimals: 4 },
+  { id: 'dogecoin', symbol: 'DOGE', name: 'Dogecoin', pairLabel: 'DOGE / USD', coinbaseProduct: 'DOGE-USD', priceDecimals: 5 },
+  { id: 'binancecoin', symbol: 'BNB', name: 'BNB', pairLabel: 'BNB / USD', coinbaseProduct: 'BNB-USD', priceDecimals: 2 },
+  { id: 'litecoin', symbol: 'LTC', name: 'Litecoin', pairLabel: 'LTC / USD', coinbaseProduct: 'LTC-USD', priceDecimals: 2 },
+];
+
+export interface MarketChallengeDef {
+  id: MarketChallengeId;
+  route: MarketChallengeRoute;
+  title: string;
+  shortTitle: string;
+  shortDesc: string;
+  question: string;
+  rewardCrt: number;
+  dailyLimit: number;
+  dataMode: 'simulated' | 'live';
+  dataNotice: string;
+  accentHex: string;
+  howToPlay: string[];
+}
+
+export const MARKET_CHALLENGES_CATALOG: MarketChallengeDef[] = [
+  {
+    id: 'market_pulse',
+    route: 'challenge-market-pulse',
+    title: 'Market Pulse Challenge',
+    shortTitle: 'Market Pulse',
+    shortDesc: 'Spot the colour holding the highest active candlestick on the live terminal.',
+    question: 'WHICH COLOUR HAS THE HIGHEST ACTIVE CANDLE?',
+    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
+    dailyLimit: 30,
+    dataMode: 'simulated',
+    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
+    accentHex: '#22c55e',
+    howToPlay: [
+      'Watch the solid Green, Red, and Gold candlesticks move across the terminal.',
+      'Locate which colour reaches the highest peak among the active glowing candles.',
+      'Tap GREEN, RED, or GOLD for instant verification and +5 CRT on a correct read.',
+    ],
+  },
+  {
+    id: 'candle_momentum',
+    route: 'challenge-candle-momentum',
+    title: 'Candle Momentum Challenge',
+    shortTitle: 'Candle Momentum',
+    shortDesc: 'Measure strongest upward body gain — not just the tallest wick.',
+    question: 'WHICH CANDLE HAS THE STRONGEST UPWARD MOMENTUM?',
+    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
+    dailyLimit: 30,
+    dataMode: 'simulated',
+    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
+    accentHex: '#f5b726',
+    howToPlay: [
+      'Upward momentum measures percentage body rise: (Close − Open) ÷ Open × 100.',
+      'Ignore thin top wicks alone — look for the colour group surging upward fastest.',
+      'Tap GREEN, RED, or GOLD to compare the server-verified momentum readout.',
+    ],
+  },
+  {
+    id: 'three_colour_race',
+    route: 'challenge-three-colour-race',
+    title: 'Three-Colour Market Race',
+    shortTitle: 'Three-Colour Race',
+    shortDesc: 'Track three vertical glowing market towers competing for first place.',
+    question: 'WHICH COLOUR IS LEADING THE MARKET?',
+    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
+    dailyLimit: 30,
+    dataMode: 'simulated',
+    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
+    accentHex: '#ef4444',
+    howToPlay: [
+      'Observe the three animated Green, Red, and Gold glowing market strength towers.',
+      'Spot which colour tower holds the top position above the finish benchmark.',
+      'Tap GREEN, RED, or GOLD to settle the round immediately.',
+    ],
+  },
+  {
+    id: 'crypto_surge',
+    route: 'challenge-crypto-surge',
+    title: 'Crypto Price Surge Challenge',
+    shortTitle: 'Crypto Price Surge',
+    shortDesc: 'Compare live real-time coin trends and pick the top gainer.',
+    question: 'WHICH CRYPTO IS SURGING THE MOST?',
+    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
+    dailyLimit: 30,
+    dataMode: 'live',
+    dataNotice: 'Live Real Market Data (CoinGecko + Coinbase)',
+    accentHex: '#38bdf8',
+    howToPlay: [
+      'Switch between live cryptocurrency tabs (BTC, ETH, SOL, XRP, DOGE, BNB, LTC).',
+      'Inspect each coin’s real USD spot price and live trend chart over the active window.',
+      'Tap the cryptocurrency surging with the strongest upward percentage movement.',
+    ],
+  },
+  {
+    id: 'market_wave',
+    route: 'challenge-market-wave',
+    title: 'Market Wave Challenge',
+    shortTitle: 'Market Wave',
+    shortDesc: 'Read fluid multi-layer Green, Red, and Gold financial waves.',
+    question: 'WHICH MARKET WAVE IS AT THE HIGHEST POINT?',
+    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
+    dailyLimit: 30,
+    dataMode: 'simulated',
+    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
+    accentHex: '#a855f7',
+    howToPlay: [
+      'Follow the three glowing Green, Red, and Gold liquidity waves gliding across the grid.',
+      'Identify which colour wave reaches the highest crest on the vertical scale.',
+      'Tap GREEN, RED, or GOLD for instant settlement and +5 CRT on a match.',
+    ],
+  },
+  {
+    id: 'multi_crypto_race',
+    route: 'challenge-multi-crypto-race',
+    title: 'Multi-Crypto Market Race',
+    shortTitle: 'Multi-Crypto Race',
+    shortDesc: 'Scan live sparklines across six major cryptocurrencies in real time.',
+    question: 'WHICH CRYPTOCURRENCY HAS THE STRONGEST PRICE MOVEMENT?',
+    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
+    dailyLimit: 30,
+    dataMode: 'live',
+    dataNotice: 'Live Real Market Data (CoinGecko + Coinbase)',
+    accentHex: '#10b981',
+    howToPlay: [
+      'Review real USD prices, directional arrows, and sparkline curves across all six market cards.',
+      'Strongest price movement means the highest upward percentage gain in the active observation window.',
+      'Select the leading cryptocurrency card to lock in your pick.',
+    ],
+  },
+];
+
+export function getMarketChallengeDef(idOrRoute?: string): MarketChallengeDef {
+  return (
+    MARKET_CHALLENGES_CATALOG.find((c) => c.id === idOrRoute || c.route === idOrRoute) ||
+    MARKET_CHALLENGES_CATALOG[0]
+  );
+}
+
+export interface MarketChallengeRoundSummary {
+  roundId: string;
+  challengeId: MarketChallengeId;
+  challengeName: string;
+  status: 'won' | 'lost';
+  selectedAnswer: string;
+  correctAnswer: string;
+  awardedCrt: number;
+  resolvedAt: string;
+  summaryText?: string;
 }
 
 export function isPrivatePreviewHost(urlOrHost: string): boolean {
@@ -775,6 +964,7 @@ export const LEFT_MENU_ITEMS: LeftMenuItem[] = [
   { id: 'history', label: 'History' },
   { id: 'daily-reward', label: 'Daily Reward' },
   { id: 'candletap', label: 'CandleTap Market Challenge' },
+  { id: 'market-challenges', label: 'Market Challenges' },
   { id: 'achievement', label: 'Achievements' },
   { id: 'tasks', label: 'Tasks' },
   { id: 'mining-boost', label: 'Mining Boost' },

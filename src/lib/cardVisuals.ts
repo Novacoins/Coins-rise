@@ -1,6 +1,7 @@
 import notifBell3dImg from '../assets/images/notif_bell_3d_1796855011297.jpg';
 import dailyGift3dImg from '../assets/images/nav_icon_daily_reward_1796602967767.jpg';
 import pepeCryptoMascotImg from '../assets/images/pepe_crypto_mascot_1797251860529.jpg';
+import pepeCryptoMascotSadImg from '../assets/images/pepe_crypto_mascot_sad_1797368485383.jpg';
 import cardBgMiningRigsImg from '../assets/images/card_bg_mining_rigs_1796855011796.jpg';
 import cardBgGoldBarsImg from '../assets/images/card_bg_gold_bars_1796855012947.jpg';
 import cardBgCryptoNetworkImg from '../assets/images/card_bg_crypto_network_1796855012867.jpg';
@@ -19,6 +20,7 @@ export const NOTIF_BELL_3D_IMG = notifBell3dImg;
 export const DAILY_GIFT_3D_IMG = dailyGift3dImg;
 export const CRYPTO_FROG_MASCOT_IMG = pepeCryptoMascotImg;
 export const PEPE_CRYPTO_MASCOT_IMG = pepeCryptoMascotImg;
+export const PEPE_CRYPTO_MASCOT_SAD_IMG = pepeCryptoMascotSadImg;
 
 export const CARD_VISUALS = {
   miningRigs: cardBgMiningRigsImg,
@@ -61,7 +63,8 @@ export function getLedgerCardVisual(eventType: string): { src: string; alt: stri
     case 'daily_reward':
       return { src: CARD_VISUALS.treasureVault, alt: 'Daily reward treasure vault' };
     case 'candletap_reward':
-      return { src: CARD_VISUALS.financialCharts, alt: 'CandleTap Market Challenge chart reward' };
+    case 'market_challenge_reward':
+      return { src: CARD_VISUALS.financialCharts, alt: 'Interactive market challenge reward' };
     case 'referral_commission':
       return { src: CARD_VISUALS.cryptoNetwork, alt: 'Referral network commission' };
     case 'achievement_reward':

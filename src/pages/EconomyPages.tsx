@@ -1309,6 +1309,7 @@ export const HistoryPage: React.FC = () => {
               { id: 'auto_mining', label: 'Auto Mining' },
               { id: 'daily_reward', label: 'Daily Reward' },
               { id: 'candletap_reward', label: 'CandleTap (+5 CRT)' },
+              { id: 'market_challenge_reward', label: 'Market Challenges (+5 CRT)' },
               { id: 'achievement_reward', label: 'Achievements' },
               { id: 'referral_commission', label: '5% Referral' },
               { id: 'task_reward', label: 'Tasks' },
@@ -1367,12 +1368,20 @@ export const HistoryPage: React.FC = () => {
 
                 <div className="relative z-10 min-w-0">
                   <div className="text-xs sm:text-sm font-semibold text-white truncate">
-                    {entry.description || entry.eventType}
+                    {entry.description || entry.challengeName || entry.eventType}
                   </div>
                   <div className="text-[11px] text-stone-300 flex items-center gap-2 mt-0.5 flex-wrap">
                     <span className="capitalize text-[#fde68a] font-medium">
                       {String(entry.eventType).replace(/_/g, ' ')}
                     </span>
+                    {entry.selectedAnswer && entry.correctAnswer && (
+                      <>
+                        <span>·</span>
+                        <span className="text-stone-200">
+                          Pick: {entry.selectedAnswer} / Winner: {entry.correctAnswer}
+                        </span>
+                      </>
+                    )}
                     <span>·</span>
                     <span>{new Date(entry.timestamp).toLocaleString()}</span>
                     <span>·</span>

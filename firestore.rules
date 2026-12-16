@@ -174,6 +174,20 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(blockedUid) && isOwner(userId);
       }
+
+      // CandleTap Market Challenge rounds (read-only to owner; backend-managed)
+      match /candletapRounds/{roundId} {
+        allow get: if isValidId(userId) && isValidId(roundId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
+
+      // Six Interactive Market Challenges rounds (read-only to owner; backend-managed)
+      match /challenges/{challengeId}/rounds/{roundId} {
+        allow get: if isValidId(userId) && isValidId(challengeId) && isValidId(roundId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && isValidId(challengeId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
     }
 
     // Community messages (written via backend moderation; only approved messages visible to general users)

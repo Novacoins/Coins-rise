@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Award,
+  BarChart3,
   BookOpen,
   CandlestickChart,
   CheckSquare,
@@ -29,9 +31,11 @@ import {
   Users,
   Vote,
   Wallet,
+  Waves,
   WifiOff,
   X,
   Zap,
+  Globe,
 } from 'lucide-react';
 import {
   countryCodeToFlag,
@@ -94,6 +98,13 @@ const ROUTE_ICONS: Record<PageRoute, React.FC<{ className?: string }>> = {
   history: History,
   'daily-reward': Gift,
   candletap: CandlestickChart,
+  'market-challenges': BarChart3,
+  'challenge-market-pulse': CandlestickChart,
+  'challenge-candle-momentum': Activity,
+  'challenge-three-colour-race': BarChart3,
+  'challenge-crypto-surge': TrendingUp,
+  'challenge-market-wave': Waves,
+  'challenge-multi-crypto-race': Globe,
   achievement: Award,
   tasks: CheckSquare,
   'mining-boost': Zap,

@@ -36,6 +36,7 @@ import { VerificationBadge } from '../components/IdentityVisuals';
 import { SectionMiniGuide } from '../components/SectionMiniGuide';
 import { playRewardChime } from '../lib/sound';
 import { CARD_VISUALS, DAILY_DAY_BACKGROUNDS, DAILY_GIFT_3D_IMG } from '../lib/cardVisuals';
+import { ChallengeCardsGrid, ChallengeDailyProgressItem } from '../components/ChallengeCardsGrid';
 
 function formatCountdown(ms: number): string {
   const diffSec = Math.max(0, Math.floor(ms / 1000));
@@ -70,6 +71,9 @@ export const DailyRewardPage: React.FC = () => {
   const [countdown, setCountdown] = useState(() => formatCountdown(getMsUntilNextAfricaLagosMidnight()));
   const [previousClaims, setPreviousClaims] = useState<any[]>([]);
   const [loadingClaims, setLoadingClaims] = useState(true);
+  const [challengeStats, setChallengeStats] = useState<
+    Record<string, ChallengeDailyProgressItem>
+  >({});
 
   const todayKey = lagosTodayKey;
   const yesterdayKey = getYesterdayAfricaLagosDateKey();
@@ -114,6 +118,21 @@ export const DailyRewardPage: React.FC = () => {
       )
       .finally(() => setLoadingClaims(false));
   }, [firebaseUser?.uid, user?.lastDailyClaimDate, iamSetupRequired, apiFetch]);
+
+  useEffect(() => {
+    if (!firebaseUser?.uid || iamSetupRequired) return;
+    apiFetch('/api/challenges/summary')
+      .then((res) => {
+        if (Array.isArray(res?.challenges)) {
+          const map: Record<string, ChallengeDailyProgressItem> = {};
+          res.challenges.forEach((c: ChallengeDailyProgressItem) => {
+            map[c.challengeId] = c;
+          });
+          setChallengeStats(map);
+        }
+      })
+      .catch(() => {});
+  }, [firebaseUser?.uid, iamSetupRequired, apiFetch]);
 
   const handleCollect = async () => {
     if (claiming || claimedToday) return;
@@ -433,6 +452,13 @@ export const DailyRewardPage: React.FC = () => {
           </p>
         </div>
       </div>
+
+      {/* NEW SECTION UNDERNEATH: MARKET CHALLENGES (Six Interactive Challenges) */}
+      <ChallengeCardsGrid
+        onSelectChallenge={navigate}
+        statsByChallenge={challengeStats}
+        reducedMotion={Boolean(user?.reducedMotion)}
+      />
 
       {/* Previous Daily Rewards List */}
       <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-4 space-y-3">
