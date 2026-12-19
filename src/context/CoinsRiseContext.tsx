@@ -29,6 +29,7 @@ import {
   computeServerAuthoritativeSettlement,
   CURRENT_TOUR_VERSION,
   DAILY_RESET_TIMEZONE,
+  DailyBrainChallengeTodayResponse,
   DEFAULT_PUBLIC_SITE_URL,
   formatScaledUnits,
   fromScaledUnits,
@@ -174,6 +175,14 @@ interface CoinsRiseContextValue {
   linkWithEmail: (email: string, password: string) => Promise<boolean>;
   signInExistingEmail: (email: string, password: string) => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<boolean>;
+  brainChallengeCache: {
+    uid: string;
+    dateKey: string;
+    data: DailyBrainChallengeTodayResponse;
+    fetchedAt: number;
+  } | null;
+  setBrainChallengeCache: (data: DailyBrainChallengeTodayResponse | null) => void;
+  preloadBrainChallenge: () => void;
 }
 
 const CoinsRiseContext = createContext<CoinsRiseContextValue | null>(null);
@@ -260,6 +269,19 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const lastSettleAttemptRef = useRef(0);
   const lastInitRetryRef = useRef(0);
   const lastRewardTriggerRef = useRef<{ amountCrt: number; ts: number; source: string } | null>(null);
+  const [brainChallengeCache, setBrainChallengeCacheState] = useState<{
+    uid: string;
+    dateKey: string;
+    data: DailyBrainChallengeTodayResponse;
+    fetchedAt: number;
+  } | null>(null);
+  const brainChallengeCacheRef = useRef<{
+    uid: string;
+    dateKey: string;
+    data: DailyBrainChallengeTodayResponse;
+    fetchedAt: number;
+  } | null>(null);
+  const brainPreloadInFlightRef = useRef(false);
   const [accountAuthBusy, setAccountAuthBusy] = useState(false);
   const [accountAuthStatus, setAccountAuthStatus] = useState<{
     type: 'success' | 'error' | 'conflict';
@@ -359,6 +381,14 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         try {
           return await fetch(targetUrl, { ...init, headers });
         } catch (networkErr: any) {
+          if (init.signal?.aborted || networkErr?.name === 'AbortError') {
+            const abortErr = new Error(
+              'The request took too long to respond. Please check your connection and tap Retry.'
+            );
+            (abortErr as any).code = 'REQUEST_TIMEOUT';
+            (abortErr as any).isTransient = false;
+            throw abortErr;
+          }
           const msg =
             networkErr instanceof Error && networkErr.message
               ? networkErr.message
@@ -377,13 +407,21 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resp = await performRequest();
         if ((resp.status === 502 || resp.status === 503 || resp.status === 504) && canRetryColdStart) {
           const peek = await resp.clone().json().catch(() => null);
-          if (peek?.error !== 'IAM_SETUP_REQUIRED') {
+          const skipRetryErrors = new Set([
+            'IAM_SETUP_REQUIRED',
+            'BRAIN_CHALLENGE_UNAVAILABLE',
+            'BRAIN_CHALLENGE_NOT_CONFIGURED',
+            'BRAIN_CHALLENGE_RATE_LIMITED',
+          ]);
+          if (!skipRetryErrors.has(String(peek?.error || '')) && !init.signal?.aborted) {
             await new Promise((r) => setTimeout(r, 2500));
-            resp = await performRequest();
+            if (!init.signal?.aborted) {
+              resp = await performRequest();
+            }
           }
         }
       } catch (err: any) {
-        if (err?.isTransient && canRetryColdStart) {
+        if (err?.isTransient && canRetryColdStart && !init.signal?.aborted) {
           await new Promise((r) => setTimeout(r, 2500));
           resp = await performRequest();
         } else {
@@ -592,6 +630,8 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setUser(null);
           setLastRewardEvent(null);
           lastRewardTriggerRef.current = null;
+          brainChallengeCacheRef.current = null;
+          setBrainChallengeCacheState(null);
           setLoading(true);
         }
         await refreshSession();
@@ -1068,6 +1108,59 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [user, lagosTodayKey, effectiveNowMs]);
 
+  const setBrainChallengeCache = useCallback(
+    (data: DailyBrainChallengeTodayResponse | null) => {
+      const uid = auth.currentUser?.uid || user?.uid || '';
+      if (!data || !uid) {
+        brainChallengeCacheRef.current = null;
+        setBrainChallengeCacheState(null);
+        return;
+      }
+      const entry = {
+        uid,
+        dateKey: data.dateKey,
+        data,
+        fetchedAt: Date.now(),
+      };
+      brainChallengeCacheRef.current = entry;
+      setBrainChallengeCacheState(entry);
+    },
+    [user?.uid]
+  );
+
+  const preloadBrainChallenge = useCallback(() => {
+    const uid = auth.currentUser?.uid || user?.uid || '';
+    if (!uid || iamSetupRequired || offline || brainPreloadInFlightRef.current) return;
+    const todayKey = getAfricaLagosDateKey(new Date(Date.now() + serverOffsetMs));
+    const existing = brainChallengeCacheRef.current;
+    if (
+      existing &&
+      existing.uid === uid &&
+      existing.dateKey === todayKey &&
+      Date.now() - existing.fetchedAt < 2 * 60 * 1000
+    ) {
+      return;
+    }
+    brainPreloadInFlightRef.current = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
+    apiFetch<DailyBrainChallengeTodayResponse>('/api/brain-challenge/today', {
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (res && Array.isArray(res.questions) && auth.currentUser?.uid === uid) {
+          setBrainChallengeCache(res);
+        }
+      })
+      .catch(() => {
+        // Silent best-effort preload; DailyBrainChallengePage handles user-visible retries
+      })
+      .finally(() => {
+        window.clearTimeout(timer);
+        brainPreloadInFlightRef.current = false;
+      });
+  }, [apiFetch, iamSetupRequired, offline, serverOffsetMs, setBrainChallengeCache, user?.uid]);
+
   const value: CoinsRiseContextValue = {
     authReady,
     firebaseUser,
@@ -1119,6 +1212,9 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     linkWithEmail,
     signInExistingEmail,
     sendPasswordReset,
+    brainChallengeCache,
+    setBrainChallengeCache,
+    preloadBrainChallenge,
   };
 
   return <CoinsRiseContext.Provider value={value}>{children}</CoinsRiseContext.Provider>;

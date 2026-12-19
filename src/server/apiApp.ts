@@ -146,6 +146,22 @@ const coinbaseCandlesCache = new Map<string, { fetchedAt: number; candles: Candl
 const coinbaseSpotCache = new Map<string, { fetchedAt: number; price: number }>();
 const coingeckoOhlcCache = new Map<string, { fetchedAt: number; candles: CandleBar[] }>();
 const inFlightBrainChallenge = new Map<string, Promise<any>>();
+const brainDeckCache = new Map<string, { deck: any; cachedAt: number }>();
+const brainModelCooldownUntil = new Map<string, number>();
+const BRAIN_MODEL_COOLDOWN_MS = 30 * 60 * 1000;
+const BRAIN_MODEL_TIMEOUT_MS = 12_000;
+const BRAIN_DECK_CACHE_MAX_ENTRIES = 3;
+
+function cacheBrainDeck(dateKey: string, deck: any) {
+  if (!deck || !Array.isArray(deck.questions) || deck.questions.length === 0) return;
+  brainDeckCache.delete(dateKey);
+  brainDeckCache.set(dateKey, { deck, cachedAt: Date.now() });
+  while (brainDeckCache.size > BRAIN_DECK_CACHE_MAX_ENTRIES) {
+    const oldestKey = brainDeckCache.keys().next().value;
+    if (!oldestKey) break;
+    brainDeckCache.delete(oldestKey);
+  }
+}
 
 function resolveBrainChallengeProvider(): {
   mode: 'external_api' | 'gemini' | 'unconfigured';
@@ -5519,12 +5535,16 @@ export function createApiApp(): Express {
     };
 
     const modelCandidates = ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite'];
+    const nowMs = Date.now();
+    const availableModels = modelCandidates.filter((m) => (brainModelCooldownUntil.get(m) || 0) <= nowMs);
+    const orderedModels = availableModels.length > 0 ? availableModels : modelCandidates.slice(1);
     let lastGenError: unknown = null;
 
-    for (const model of modelCandidates) {
+    for (const model of orderedModels) {
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       try {
         const isHydrogen = model === 'gemini-4-hydrogen';
-        const interaction = await ai.interactions.create({
+        const interactionPromise = ai.interactions.create({
           model,
           system_instruction:
             'You create accurate, educational daily financial, crypto, blockchain literacy, risk-management, and quantitative reasoning multiple-choice challenges. Never invent fake live asset prices as current fact, never promise guaranteed investment returns, and ensure each question has strictly 4 distinct answer choices with one unambiguously correct option (correctIndex 0-3) and a crisp explanation.',
@@ -5538,6 +5558,16 @@ export function createApiApp(): Express {
           store: false,
         });
 
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(
+            () => reject(new Error(`GEMINI_MODEL_TIMEOUT: ${model} exceeded ${BRAIN_MODEL_TIMEOUT_MS}ms`)),
+            BRAIN_MODEL_TIMEOUT_MS
+          );
+        });
+
+        const interaction = await Promise.race([interactionPromise, timeoutPromise]);
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+
         const rawText = (interaction.output_text || '').trim();
         if (!rawText) {
           throw new Error('EMPTY_GEMINI_BRAIN_RESPONSE');
@@ -5546,9 +5576,14 @@ export function createApiApp(): Express {
         const parsed = JSON.parse(rawText);
         return validateBrainChallengeDeck(parsed, dateKey, 'gemini');
       } catch (err: any) {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
         lastGenError = err;
         const status = Number(err?.statusCode || err?.status || 0);
         const msg = err instanceof Error ? err.message : String(err);
+        const isRateLimit = status === 429 || /rate limit|too_many_requests|quota/i.test(msg);
+        if (isRateLimit) {
+          brainModelCooldownUntil.set(model, Date.now() + BRAIN_MODEL_COOLDOWN_MS);
+        }
         console.warn(`Daily Brain Challenge (${model}) fallback triggered:`, status || msg.slice(0, 140));
         // Only abort immediately on invalid API key (401/403)
         if (status === 401 || status === 403) {
@@ -5566,11 +5601,21 @@ export function createApiApp(): Express {
   }
 
   async function getOrCreateDailyBrainChallengeDeck(dateKey: string): Promise<StoredBrainChallengeDeck> {
+    const cached = brainDeckCache.get(dateKey);
+    if (
+      cached &&
+      Array.isArray(cached.deck?.questions) &&
+      cached.deck.questions.length === BRAIN_CHALLENGE_QUESTION_COUNT
+    ) {
+      return cached.deck as StoredBrainChallengeDeck;
+    }
+
     const deckRef = adminDb.doc(`dailyBrainChallenges/${dateKey}`);
     const existingSnap = await deckRef.get();
     if (existingSnap.exists) {
       const existingData = existingSnap.data() as StoredBrainChallengeDeck;
       if (Array.isArray(existingData?.questions) && existingData.questions.length === BRAIN_CHALLENGE_QUESTION_COUNT) {
+        cacheBrainDeck(dateKey, existingData);
         return existingData;
       }
     }
@@ -5584,6 +5629,7 @@ export function createApiApp(): Express {
       try {
         const deck = await generateDailyBrainChallengeDeck(dateKey);
         await deckRef.set(deck);
+        cacheBrainDeck(dateKey, deck);
         return deck;
       } finally {
         inFlightBrainChallenge.delete(dateKey);
@@ -5605,14 +5651,23 @@ export function createApiApp(): Express {
     const nextResetMs = getMsUntilNextAfricaLagosMidnight(now);
 
     try {
-      const [deck, todayClaimSnap, historySnap] = await Promise.all([
+      const [deck, todayClaimSnap, historySnap, userSnap] = await Promise.all([
         getOrCreateDailyBrainChallengeDeck(todayKey),
         adminDb.doc(`users/${uid}/brainChallenges/${todayKey}`).get(),
         adminDb
           .collection(`users/${uid}/brainChallenges`)
           .orderBy('completedAt', 'desc')
           .limit(14)
-          .get(),
+          .get()
+          .catch(async () => {
+            const fallbackSnap = await adminDb.collection(`users/${uid}/brainChallenges`).limit(30).get();
+            return {
+              docs: [...fallbackSnap.docs].sort((a, b) =>
+                String(b.data()?.completedAt || '').localeCompare(String(a.data()?.completedAt || ''))
+              ).slice(0, 14),
+            };
+          }),
+        adminDb.doc(`users/${uid}`).get(),
       ]);
 
       const completedToday = todayClaimSnap.exists;
@@ -5637,7 +5692,6 @@ export function createApiApp(): Express {
 
       const bestScore = history.reduce((max, item) => Math.max(max, item.score), 0);
       const totalCrtEarned = history.reduce((sum, item) => addCrtExact(sum, item.awardedCrt), 0);
-      const userSnap = await adminDb.doc(`users/${uid}`).get();
       const uData = userSnap.exists ? userSnap.data() : undefined;
 
       // IMPORTANT: Do NOT include correctIndex or explanation while uncompleted!
@@ -5753,14 +5807,25 @@ export function createApiApp(): Express {
     }
 
     try {
-      const deckSnap = await adminDb.doc(`dailyBrainChallenges/${todayKey}`).get();
-      if (!deckSnap.exists) {
-        return res.status(404).json({
-          error: 'DECK_NOT_FOUND',
-          message: 'Today’s challenge deck was not initialized. Please reload the challenge.',
-        });
+      let deck: StoredBrainChallengeDeck | null = null;
+      const cached = brainDeckCache.get(todayKey);
+      if (
+        cached &&
+        Array.isArray(cached.deck?.questions) &&
+        cached.deck.questions.length === BRAIN_CHALLENGE_QUESTION_COUNT
+      ) {
+        deck = cached.deck as StoredBrainChallengeDeck;
+      } else {
+        const deckSnap = await adminDb.doc(`dailyBrainChallenges/${todayKey}`).get();
+        if (!deckSnap.exists) {
+          return res.status(404).json({
+            error: 'DECK_NOT_FOUND',
+            message: 'Today’s challenge deck was not initialized. Please reload the challenge.',
+          });
+        }
+        deck = deckSnap.data() as StoredBrainChallengeDeck;
+        cacheBrainDeck(todayKey, deck);
       }
-      const deck = deckSnap.data() as StoredBrainChallengeDeck;
       if (!Array.isArray(deck?.questions) || deck.questions.length === 0) {
         return res.status(503).json({
           error: 'BRAIN_CHALLENGE_UNAVAILABLE',

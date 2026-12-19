@@ -43,59 +43,140 @@ function formatCountdownHms(ms: number): string {
 }
 
 export const DailyBrainChallengePage: React.FC = () => {
-  const { user, apiFetch, syncUserFromServer, notify, navigate, iamSetupRequired } = useCoinsRise();
+  const {
+    user,
+    apiFetch,
+    syncUserFromServer,
+    notify,
+    navigate,
+    iamSetupRequired,
+    lagosTodayKey,
+    brainChallengeCache,
+    setBrainChallengeCache,
+  } = useCoinsRise();
 
-  const [loading, setLoading] = useState(true);
+  const matchingCache =
+    brainChallengeCache &&
+    user?.uid &&
+    brainChallengeCache.uid === user.uid &&
+    brainChallengeCache.dateKey === lagosTodayKey
+      ? brainChallengeCache
+      : null;
+
+  const [loading, setLoading] = useState(!matchingCache);
   const [errorMsg, setErrorMsg] = useState('');
   const [setupRequired, setSetupRequired] = useState(false);
-  const [challengeData, setChallengeData] = useState<DailyBrainChallengeTodayResponse | null>(null);
+  const [challengeData, setChallengeData] = useState<DailyBrainChallengeTodayResponse | null>(
+    matchingCache?.data || null
+  );
 
-  const [phase, setPhase] = useState<ChallengePhase>('ready');
+  const [phase, setPhase] = useState<ChallengePhase>(
+    matchingCache?.data?.completedToday && matchingCache?.data?.todayResult ? 'results' : 'ready'
+  );
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [answers, setAnswers] = useState<AnswerRecord[]>([]);
   const [timeLeft, setTimeLeft] = useState(25);
-  const [gradedResult, setGradedResult] = useState<DailyBrainResultSummary | null>(null);
-  const [resetCountdownMs, setResetCountdownMs] = useState(() => getMsUntilNextAfricaLagosMidnight());
+  const [gradedResult, setGradedResult] = useState<DailyBrainResultSummary | null>(
+    matchingCache?.data?.completedToday && matchingCache?.data?.todayResult
+      ? matchingCache.data.todayResult
+      : null
+  );
+  const [resetCountdownMs, setResetCountdownMs] = useState(
+    () => matchingCache?.data?.nextResetMs || getMsUntilNextAfricaLagosMidnight()
+  );
 
   const advanceLockRef = useRef(false);
+  const activeFetchAbortRef = useRef<AbortController | null>(null);
+  const hasHydratedRef = useRef(Boolean(matchingCache));
 
-  const loadTodayChallenge = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg('');
-    setSetupRequired(false);
-    try {
-      const res = await apiFetch<DailyBrainChallengeTodayResponse>('/api/brain-challenge/today');
+  const applyChallengePayload = useCallback(
+    (res: DailyBrainChallengeTodayResponse, resetQuizState: boolean) => {
       setChallengeData(res);
+      setBrainChallengeCache(res);
       setResetCountdownMs(res.nextResetMs || getMsUntilNextAfricaLagosMidnight());
       if (res.completedToday && res.todayResult) {
         setGradedResult(res.todayResult);
         setPhase('results');
-      } else {
+      } else if (resetQuizState) {
         setGradedResult(null);
         setPhase('ready');
         setCurrentIdx(0);
         setSelectedOption(null);
         setAnswers([]);
       }
-    } catch (err: any) {
-      setSetupRequired(Boolean(err?.payload?.setupRequired));
-      setErrorMsg(
-        err?.message ||
-          'Unable to load today’s Daily Brain Challenge from the server. Please try again shortly.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [apiFetch]);
+      hasHydratedRef.current = true;
+    },
+    [setBrainChallengeCache]
+  );
+
+  const loadTodayChallenge = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (activeFetchAbortRef.current) {
+        activeFetchAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      activeFetchAbortRef.current = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
+
+      const isSilent = Boolean(opts?.silent && hasHydratedRef.current);
+      if (!isSilent) {
+        setLoading(true);
+      }
+      setErrorMsg('');
+      setSetupRequired(false);
+      try {
+        const res = await apiFetch<DailyBrainChallengeTodayResponse>('/api/brain-challenge/today', {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        applyChallengePayload(res, !isSilent);
+      } catch (err: any) {
+        if (activeFetchAbortRef.current !== controller) return;
+        if (isSilent) {
+          // Keep already-cached valid questions visible on background refresh error
+          return;
+        }
+        setSetupRequired(Boolean(err?.payload?.setupRequired));
+        if (err?.code === 'REQUEST_TIMEOUT') {
+          setErrorMsg(
+            'Loading today’s Daily Brain Challenge timed out. Please check your connection and tap Retry.'
+          );
+        } else {
+          setErrorMsg(
+            err?.message ||
+              'Unable to load today’s Daily Brain Challenge from the server. Please try again shortly.'
+          );
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (activeFetchAbortRef.current === controller) {
+          activeFetchAbortRef.current = null;
+          setLoading(false);
+        }
+      }
+    },
+    [apiFetch, applyChallengePayload]
+  );
 
   useEffect(() => {
-    if (!iamSetupRequired) {
-      loadTodayChallenge();
-    } else {
+    if (iamSetupRequired) {
       setLoading(false);
+      return;
     }
-  }, [iamSetupRequired, loadTodayChallenge]);
+    if (matchingCache && Date.now() - matchingCache.fetchedAt < 2 * 60 * 1000) {
+      setLoading(false);
+      return;
+    }
+    loadTodayChallenge({ silent: Boolean(matchingCache) });
+    return () => {
+      if (activeFetchAbortRef.current) {
+        activeFetchAbortRef.current.abort();
+      }
+    };
+    // Intentionally run once per mount/session change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [iamSetupRequired, user?.uid]);
 
   // Live 1s countdown to next Africa/Lagos midnight
   useEffect(() => {
@@ -137,6 +218,27 @@ export const DailyBrainChallengePage: React.FC = () => {
         };
         setGradedResult(summary);
         setPhase('results');
+        const optimisticCompleted: DailyBrainChallengeTodayResponse = {
+          ...challengeData,
+          completedToday: true,
+          questions: [],
+          todayResult: summary,
+          stats: {
+            ...challengeData.stats,
+            currentStreak: Number(res.currentStreak ?? challengeData.stats.currentStreak),
+            totalCompleted: Math.max(
+              challengeData.stats.totalCompleted + 1,
+              Number(res.user?.dailyBrainTotalCompleted || 0)
+            ),
+            bestScore: Math.max(challengeData.stats.bestScore, Number(res.score || 0)),
+            totalCrtEarned: Math.max(
+              challengeData.stats.totalCrtEarned + Number(res.awardedCrt || 0),
+              Number(res.user?.dailyBrainTotalCrt || 0)
+            ),
+          },
+        };
+        setChallengeData(optimisticCompleted);
+        setBrainChallengeCache(optimisticCompleted);
         if (res.score >= 4) {
           playCandleWinFanfare(user?.soundEnabled ?? true);
         } else {
@@ -150,6 +252,7 @@ export const DailyBrainChallengePage: React.FC = () => {
         apiFetch<DailyBrainChallengeTodayResponse>('/api/brain-challenge/today')
           .then((fresh) => {
             setChallengeData(fresh);
+            setBrainChallengeCache(fresh);
           })
           .catch(() => {});
       } catch (err: any) {
@@ -164,7 +267,15 @@ export const DailyBrainChallengePage: React.FC = () => {
         advanceLockRef.current = false;
       }
     },
-    [challengeData, apiFetch, syncUserFromServer, notify, user?.soundEnabled, loadTodayChallenge]
+    [
+      challengeData,
+      apiFetch,
+      syncUserFromServer,
+      notify,
+      user?.soundEnabled,
+      loadTodayChallenge,
+      setBrainChallengeCache,
+    ]
   );
 
   const commitQuestionChoice = useCallback(
@@ -308,7 +419,7 @@ export const DailyBrainChallengePage: React.FC = () => {
           <p className="text-xs text-stone-300 leading-relaxed">{errorMsg}</p>
           <button
             type="button"
-            onClick={loadTodayChallenge}
+            onClick={() => loadTodayChallenge()}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#f5b726] text-black font-bold text-xs cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />

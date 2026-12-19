@@ -89,6 +89,8 @@ export const HomePage: React.FC = () => {
     lagosTodayKey,
     nextDailyRewardCrt,
     nextDailyScheduleDay,
+    offline,
+    preloadBrainChallenge,
   } = useCoinsRise();
 
   const [precisionModalOpen, setPrecisionModalOpen] = useState(false);
@@ -145,6 +147,15 @@ export const HomePage: React.FC = () => {
       active = false;
     };
   }, []);
+
+  // Quietly preload today's Daily Brain Challenge so opening the page is instantaneous
+  useEffect(() => {
+    if (!user?.uid || iamSetupRequired || offline) return;
+    const t = window.setTimeout(() => {
+      preloadBrainChallenge();
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [user?.uid, iamSetupRequired, offline, preloadBrainChallenge]);
 
   const activeTier: MiningTier = user?.tier || 'plus2';
   const activeTierCfg = TIER_CONFIG[activeTier];
