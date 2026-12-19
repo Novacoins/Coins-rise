@@ -6,7 +6,6 @@ import {
   Info,
   Pickaxe,
   Settings,
-  TrendingUp,
   X,
 } from 'lucide-react';
 import { useCoinsRise } from '../context/CoinsRiseContext';
@@ -28,6 +27,7 @@ import { TierSymbol } from '../components/TierSymbol';
 import { InteractiveMiner, MinerPhase } from '../components/InteractiveMiner';
 import { MinerAvatarBadge, VerificationBadge } from '../components/IdentityVisuals';
 import { CrtBalanceDisplay } from '../components/CrtBalanceDisplay';
+import { CinematicMarketChartIcon } from '../components/CinematicMarketChartIcon';
 import { playPickaxeStrike } from '../lib/sound';
 import { DAILY_GIFT_3D_IMG } from '../lib/cardVisuals';
 
@@ -81,7 +81,6 @@ export const HomePage: React.FC = () => {
     notify,
     syncUserFromServer,
     iamSetupRequired,
-    demoMode,
     rewardPulseKey,
     lastRewardEvent,
     plus5RemainingLabel,
@@ -160,13 +159,6 @@ export const HomePage: React.FC = () => {
   const todayValidTaps =
     user?.dailyTapDate === lagosTodayKey ? user?.dailyTapCount || 0 : 0;
   const remainingValidTaps = Math.max(0, DAILY_TAP_LIMIT - todayValidTaps);
-
-  const marketIconGlowClass =
-    activeTier === 'plus2'
-      ? 'text-red-400 border-red-500/70 bg-red-950/40 animate-tier-red'
-      : activeTier === 'plus5'
-      ? 'text-emerald-400 border-emerald-500/70 bg-emerald-950/40 animate-tier-green'
-      : 'text-[#f5b726] border-[#f5b726]/80 bg-amber-950/45 animate-tier-gold';
 
   const dailyLimitReached = remainingValidTaps <= 0;
 
@@ -509,14 +501,38 @@ export const HomePage: React.FC = () => {
           </span>
         </div>
 
-        {/* Three Tier Symbols: ONLY active symbol blinks/glows */}
+        {/* Three Interactive Tier Symbols: ONLY active symbol blinks/glows */}
         <div
-          className="flex items-center gap-2 shrink-0"
+          className="flex items-center gap-1.5 shrink-0"
           aria-label="Active mining tier symbols"
         >
-          <TierSymbol tier="plus2" active={activeTier === 'plus2'} size={18} />
-          <TierSymbol tier="plus5" active={activeTier === 'plus5'} size={18} />
-          <TierSymbol tier="plus10" active={activeTier === 'plus10'} size={18} />
+          <button
+            type="button"
+            onClick={() => navigate('plus2-info')}
+            aria-label="Open Plus 2 tier information"
+            title="View Plus 2 – Starting Mining Tier"
+            className="w-6 h-6 rounded-md flex items-center justify-center cursor-pointer transition-transform hover:scale-110 active:scale-95 focus-visible:outline-1 focus-visible:outline-[#f5b726]"
+          >
+            <TierSymbol tier="plus2" active={activeTier === 'plus2'} size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('plus5-info')}
+            aria-label="Open Plus 5 tier information"
+            title="View Plus 5 – Advanced Mining Tier"
+            className="w-6 h-6 rounded-md flex items-center justify-center cursor-pointer transition-transform hover:scale-110 active:scale-95 focus-visible:outline-1 focus-visible:outline-emerald-400"
+          >
+            <TierSymbol tier="plus5" active={activeTier === 'plus5'} size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('upgrade')}
+            aria-label="Open Plus 10 upgrade information"
+            title="View Plus 10 Upgrade"
+            className="w-6 h-6 rounded-md flex items-center justify-center cursor-pointer transition-transform hover:scale-110 active:scale-95 focus-visible:outline-1 focus-visible:outline-[#f5b726]"
+          >
+            <TierSymbol tier="plus10" active={activeTier === 'plus10'} size={18} />
+          </button>
         </div>
       </section>
 
@@ -596,9 +612,11 @@ export const HomePage: React.FC = () => {
               )}
             </div>
             <div className="min-w-0 flex-1 relative">
-              <div className="flex items-baseline gap-1.5 flex-wrap">
+              <div className="relative flex items-baseline gap-1.5 whitespace-nowrap min-h-[28px] sm:min-h-[34px]">
                 <CrtBalanceDisplay
                   formattedValue={liveCrtFormatted9}
+                  units={liveCrtUnits}
+                  tier={activeTier}
                   loading={loading && !user}
                   reducedMotion={reducedMotion}
                   rewardPulseKey={rewardPulseKey}
@@ -607,20 +625,15 @@ export const HomePage: React.FC = () => {
                 {lastRewardEvent && balancePulse && !reducedMotion && (
                   <span
                     key={lastRewardEvent.timestamp}
-                    className="pointer-events-none inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950/90 border border-emerald-400/70 text-[11px] font-mono-tabular font-extrabold text-emerald-300 shadow-[0_0_14px_rgba(34,197,94,0.45)] animate-reward-transfer"
+                    className="pointer-events-none absolute -top-6 right-0 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950/95 border border-emerald-400/75 text-[10.5px] font-mono-tabular font-extrabold text-emerald-300 shadow-[0_0_12px_rgba(34,197,94,0.45)] whitespace-nowrap animate-reward-transfer"
                   >
                     +{lastRewardEvent.amountCrt} CRT
                   </span>
                 )}
               </div>
-              {iamSetupRequired && !demoMode && !user && (
+              {iamSetupRequired && !user && (
                 <div className="text-[10px] text-amber-300 leading-tight mt-0.5">
                   Sync paused: server IAM setup required on <code className="text-amber-200">coins-rise</code>.
-                </div>
-              )}
-              {demoMode && (
-                <div className="text-[10px] text-amber-300/90 leading-tight mt-0.5">
-                  Demo Mode · Local browser balance only
                 </div>
               )}
             </div>
@@ -651,9 +664,9 @@ export const HomePage: React.FC = () => {
               onClick={() => navigate('crypto-market')}
               aria-label="Open Crypto Market charts and live coin prices"
               title="Open Crypto Market"
-              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer transition-transform hover:scale-105 ${marketIconGlowClass}`}
+              className="rounded-lg shrink-0 cursor-pointer transition-transform hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-[#f5b726]"
             >
-              <TrendingUp className="w-4 h-4 sm:w-5 sm:h-5" />
+              <CinematicMarketChartIcon reducedMotion={reducedMotion} />
             </button>
           </div>
         </div>
@@ -912,7 +925,15 @@ export const HomePage: React.FC = () => {
             <button
               key={tierId}
               type="button"
-              onClick={() => navigate(tierId === 'plus10' ? 'upgrade' : 'history')}
+              onClick={() =>
+                navigate(
+                  tierId === 'plus2'
+                    ? 'plus2-info'
+                    : tierId === 'plus5'
+                    ? 'plus5-info'
+                    : 'upgrade'
+                )
+              }
               className={`rounded-xl border px-1.5 py-1.5 sm:px-3 sm:py-2 text-center transition-all cursor-pointer flex flex-col items-center justify-between gap-0.5 ${borderStyle}`}
             >
               <div className="flex items-center justify-center gap-1">

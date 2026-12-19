@@ -63,6 +63,8 @@ export const ProfilePage: React.FC = () => {
     iamSetupRequired,
     lagosTodayKey,
     accountAuthBusy,
+    accountAuthStatus,
+    clearAccountAuthStatus,
     linkWithGoogle,
     signInExistingGoogle,
     linkWithEmail,
@@ -602,144 +604,217 @@ export const ProfilePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Cross-Device Account Backup & Sign-In (Google + Email/Password) */}
-        <div className="rounded-xl bg-black/50 border border-[#f5b726]/40 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-[#fde68a] flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-[#f5b726]" />
-                Cross-Device Account Backup &amp; Sync
-              </h2>
-              <p className="text-[11px] text-stone-400 mt-0.5">
-                Keep your CRT balance, 37-day mining progress, and referral history safe across phones, browsers, and incognito windows.
-              </p>
-            </div>
-            <span
-              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wide border ${
-                !user?.isAnonymous
-                  ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-300'
-                  : 'bg-amber-950/60 border-amber-500/45 text-amber-300'
-              }`}
-            >
-              {!user?.isAnonymous ? 'Cloud Protected' : 'Guest Session'}
-            </span>
-          </div>
+        {/* Account Security & Cross-Browser Recovery (Google + Email/Password Linking) */}
+        {(() => {
+          const providerIds = (firebaseUser?.providerData || []).map((p) => p.providerId);
+          const isLinked =
+            (firebaseUser ? !firebaseUser.isAnonymous : false) ||
+            user?.isAnonymous === false ||
+            providerIds.length > 0;
+          const hasGoogle = providerIds.includes('google.com');
+          const hasEmail = providerIds.includes('password');
+          const displayLinkedIdentity =
+            firebaseUser?.email ||
+            user?.linkedEmail ||
+            (hasGoogle ? 'Google Account' : hasEmail ? 'Email Account' : '');
 
-          {!user?.isAnonymous ? (
-            <div className="rounded-xl bg-emerald-950/25 border border-emerald-500/35 p-3 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span className="truncate">
-                  Synced Account: <strong className="text-white">{user?.linkedEmail || firebaseUser?.email || 'Google Account'}</strong>
+          return (
+            <div className="rounded-xl bg-black/50 border border-[#f5b726]/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#fde68a] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#f5b726]" />
+                    Account Security
+                  </h2>
+                  <p className="text-[11px] text-stone-400 mt-0.5">
+                    Link Google or Email credentials directly to your existing UID to preserve your CRT balance, mining tier, referrals, achievements, and history across any browser or phone.
+                  </p>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wide border ${
+                    isLinked
+                      ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-300'
+                      : 'bg-amber-950/60 border-amber-500/45 text-amber-300'
+                  }`}
+                >
+                  {isLinked ? 'Account Protected' : 'Anonymous Session'}
                 </span>
               </div>
-              <span className="text-[11px] text-emerald-300">
-                Same UID &amp; balance load automatically whenever you sign in on another device.
-              </span>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex gap-2 border-b border-stone-800 pb-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setAuthTab('link')}
-                  className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer ${
-                    authTab === 'link'
-                      ? 'bg-[#f5b726] text-black'
-                      : 'bg-black/50 border border-stone-800 text-stone-300'
-                  }`}
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                  Save This Account
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuthTab('signin')}
-                  className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer ${
-                    authTab === 'signin'
-                      ? 'bg-[#f5b726] text-black'
-                      : 'bg-black/50 border border-stone-800 text-stone-300'
-                  }`}
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  Load Existing Account
-                </button>
+
+              <div className="rounded-lg bg-black/45 border border-stone-800/90 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                <div className="text-stone-400 min-w-0 truncate">
+                  Status:{' '}
+                  <strong className={isLinked ? 'text-emerald-300' : 'text-amber-300'}>
+                    {isLinked
+                      ? `Protected${hasGoogle && hasEmail ? ' (Google + Email)' : hasGoogle ? ' (Google)' : hasEmail ? ' (Email)' : ''}`
+                      : 'Guest / Browser-Only (Link to protect balance)'}
+                  </strong>
+                </div>
+                <div className="font-mono-tabular text-[10px] text-stone-500 truncate">
+                  UID: {firebaseUser?.uid || 'Connecting…'}
+                </div>
               </div>
 
-              <button
-                type="button"
-                disabled={accountAuthBusy}
-                onClick={() => (authTab === 'link' ? linkWithGoogle() : signInExistingGoogle())}
-                className="w-full min-h-[42px] rounded-xl bg-white hover:bg-stone-100 text-black font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                <Shield className="w-4 h-4 text-[#b45309]" />
-                {accountAuthBusy
-                  ? 'Connecting Google…'
-                  : authTab === 'link'
-                  ? 'Link Google Account (Keep Current CRT Balance)'
-                  : 'Sign In with Existing Google Account'}
-              </button>
-
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!authEmail.trim() || authPassword.length < 6) {
-                    notify('error', 'Enter a valid email address and a password (min 6 characters).');
-                    return;
-                  }
-                  const ok =
-                    authTab === 'link'
-                      ? await linkWithEmail(authEmail, authPassword)
-                      : await signInExistingEmail(authEmail, authPassword);
-                  if (ok) {
-                    setAuthPassword('');
-                  }
-                }}
-                className="space-y-2 pt-1"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="email"
-                    required
-                    value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    placeholder="Email address"
-                    className="bg-black/65 border border-stone-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726]"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Password (min 6 chars)"
-                    className="bg-black/65 border border-stone-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726]"
-                  />
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="submit"
-                    disabled={accountAuthBusy}
-                    className="px-4 py-2 rounded-xl bg-[#f5b726]/20 border border-[#f5b726]/65 hover:bg-[#f5b726]/30 text-[#fde68a] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    <Mail className="w-3.5 h-3.5" />
-                    {authTab === 'link' ? 'Link Email & Password' : 'Sign In with Email'}
-                  </button>
-                  {authTab === 'signin' && (
+              {accountAuthStatus && (
+                <div
+                  role={accountAuthStatus.type === 'success' ? 'status' : 'alert'}
+                  className={`rounded-xl border p-3 text-xs space-y-2 ${
+                    accountAuthStatus.type === 'success'
+                      ? 'bg-emerald-950/35 border-emerald-500/45 text-emerald-100'
+                      : accountAuthStatus.type === 'conflict'
+                      ? 'bg-amber-950/45 border-amber-500/50 text-amber-100'
+                      : 'bg-red-950/45 border-red-500/45 text-red-100'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="leading-relaxed">{accountAuthStatus.message}</div>
                     <button
                       type="button"
-                      disabled={accountAuthBusy}
-                      onClick={() => sendPasswordReset(authEmail)}
-                      className="text-[11px] text-stone-400 hover:text-[#fde68a] underline cursor-pointer"
+                      onClick={clearAccountAuthStatus}
+                      aria-label="Dismiss message"
+                      className="text-stone-400 hover:text-white shrink-0 cursor-pointer"
                     >
-                      Forgot password?
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {accountAuthStatus.type === 'conflict' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('signin');
+                        clearAccountAuthStatus();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#f5b726] text-black font-bold text-[11px] cursor-pointer"
+                    >
+                      Switch to Load Existing Account
                     </button>
                   )}
                 </div>
-              </form>
+              )}
+
+              {isLinked ? (
+                <div className="rounded-xl bg-emerald-950/25 border border-emerald-500/35 p-3 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="truncate">
+                      Linked Identity: <strong className="text-white">{displayLinkedIdentity || 'Verified Provider'}</strong>
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-emerald-300">
+                    Sign in with this credential on any device to recover your exact UID &amp; CRT balance.
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex gap-2 border-b border-stone-800 pb-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('link');
+                        clearAccountAuthStatus();
+                      }}
+                      className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                        authTab === 'link'
+                          ? 'bg-[#f5b726] text-black'
+                          : 'bg-black/50 border border-stone-800 text-stone-300'
+                      }`}
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      Save This Account
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('signin');
+                        clearAccountAuthStatus();
+                      }}
+                      className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                        authTab === 'signin'
+                          ? 'bg-[#f5b726] text-black'
+                          : 'bg-black/50 border border-stone-800 text-stone-300'
+                      }`}
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      Load Existing Account
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={accountAuthBusy}
+                    onClick={() => (authTab === 'link' ? linkWithGoogle() : signInExistingGoogle())}
+                    className="w-full min-h-[42px] rounded-xl bg-white hover:bg-stone-100 text-black font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Shield className="w-4 h-4 text-[#b45309]" />
+                    {accountAuthBusy
+                      ? 'Connecting Google…'
+                      : authTab === 'link'
+                      ? 'Link Google Account'
+                      : 'Sign In with Existing Google Account'}
+                  </button>
+
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!authEmail.trim() || authPassword.length < 6) {
+                        notify('error', 'Enter a valid email address and a password (min 6 characters).');
+                        return;
+                      }
+                      const ok =
+                        authTab === 'link'
+                          ? await linkWithEmail(authEmail, authPassword)
+                          : await signInExistingEmail(authEmail, authPassword);
+                      if (ok) {
+                        setAuthPassword('');
+                      }
+                    }}
+                    className="space-y-2 pt-1"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="email"
+                        required
+                        value={authEmail}
+                        onChange={(e) => setAuthEmail(e.target.value)}
+                        placeholder="Email address"
+                        className="bg-black/65 border border-stone-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726]"
+                      />
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={authPassword}
+                        onChange={(e) => setAuthPassword(e.target.value)}
+                        placeholder="Password (min 6 chars)"
+                        className="bg-black/65 border border-stone-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="submit"
+                        disabled={accountAuthBusy}
+                        className="px-4 py-2 rounded-xl bg-[#f5b726]/20 border border-[#f5b726]/65 hover:bg-[#f5b726]/30 text-[#fde68a] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        {authTab === 'link' ? 'Link Email Account' : 'Sign In with Email'}
+                      </button>
+                      {authTab === 'signin' && (
+                        <button
+                          type="button"
+                          disabled={accountAuthBusy}
+                          onClick={() => sendPasswordReset(authEmail)}
+                          className="text-[11px] text-stone-400 hover:text-[#fde68a] underline cursor-pointer"
+                        >
+                          Forgot password?
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          );
+        })()}
 
       </div>
 

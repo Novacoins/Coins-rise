@@ -45,7 +45,6 @@ import {
   toScaledUnits,
   VerificationBadgeTier,
 } from '../shared/constants';
-import { getOrCreateDemoProfile, handleDemoApiRequest } from '../lib/demoEngine';
 
 export interface UserProfileData {
   uid: string;
@@ -137,8 +136,6 @@ interface CoinsRiseContextValue {
   loading: boolean;
   iamSetupRequired: boolean;
   iamErrorMessage: string;
-  demoMode: boolean;
-  enterDemoMode: () => void;
   rewardPulseKey: number;
   lastRewardEvent: { amountCrt: number; source: string; timestamp: number } | null;
   triggerRewardTransfer: (amountCrt: number, source: string) => void;
@@ -170,6 +167,8 @@ interface CoinsRiseContextValue {
   nextDailyRewardCrt: number;
   nextDailyScheduleDay: number;
   accountAuthBusy: boolean;
+  accountAuthStatus: { type: 'success' | 'error' | 'conflict'; code?: string; message: string } | null;
+  clearAccountAuthStatus: () => void;
   linkWithGoogle: () => Promise<boolean>;
   signInExistingGoogle: () => Promise<boolean>;
   linkWithEmail: (email: string, password: string) => Promise<boolean>;
@@ -230,7 +229,6 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [loading, setLoading] = useState(true);
   const [iamSetupRequired, setIamSetupRequired] = useState(false);
   const [iamErrorMessage, setIamErrorMessage] = useState('');
-  const [demoMode, setDemoMode] = useState(false);
   const [rewardPulseKey, setRewardPulseKey] = useState(0);
   const [lastRewardEvent, setLastRewardEvent] = useState<{
     amountCrt: number;
@@ -261,22 +259,31 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const lastAuthUidRef = useRef<string | null>(null);
   const lastSettleAttemptRef = useRef(0);
   const lastInitRetryRef = useRef(0);
-  const demoModeRef = useRef(false);
+  const lastRewardTriggerRef = useRef<{ amountCrt: number; ts: number; source: string } | null>(null);
   const [accountAuthBusy, setAccountAuthBusy] = useState(false);
+  const [accountAuthStatus, setAccountAuthStatus] = useState<{
+    type: 'success' | 'error' | 'conflict';
+    code?: string;
+    message: string;
+  } | null>(null);
+  const clearAccountAuthStatus = useCallback(() => setAccountAuthStatus(null), []);
 
   const triggerRewardTransfer = useCallback((amountCrt: number, source: string) => {
     if (!Number.isFinite(amountCrt) || amountCrt <= 0) return;
-    setLastRewardEvent({ amountCrt, source, timestamp: Date.now() });
+    const now = Date.now();
+    const prev = lastRewardTriggerRef.current;
+    // Prevent duplicate floating badge when apiFetch and syncUserFromServer fire for the same reward
+    if (
+      prev &&
+      now - prev.ts < 1500 &&
+      source === 'balance_sync' &&
+      Math.abs(prev.amountCrt - amountCrt) < 0.02
+    ) {
+      return;
+    }
+    lastRewardTriggerRef.current = { amountCrt, ts: now, source };
+    setLastRewardEvent({ amountCrt, source, timestamp: now });
     setRewardPulseKey((k) => k + 1);
-  }, []);
-
-  const enterDemoMode = useCallback(() => {
-    demoModeRef.current = true;
-    setDemoMode(true);
-    setConnectionError('');
-    const demoUser = getOrCreateDemoProfile() as UserProfileData;
-    setUser(demoUser);
-    setLoading(false);
   }, []);
 
   const setThirdPartyWidgetsConsent = useCallback((allowed: boolean) => {
@@ -335,18 +342,6 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const apiFetch = useCallback(
     async <T = any>(path: string, init: RequestInit = {}): Promise<T> => {
-      if (demoModeRef.current) {
-        const demoRes = await handleDemoApiRequest(path, init);
-        if (demoRes?.user) {
-          setUser(demoRes.user);
-        }
-        const awarded = Number(demoRes?.awardedCrt || demoRes?.rewardAmount || 0);
-        if (awarded > 0) {
-          triggerRewardTransfer(awarded, path);
-        }
-        return demoRes as T;
-      }
-
       const currentUser = auth.currentUser || (await ensureAnonymousSession());
       const token = await currentUser.getIdToken();
       const headers = new Headers(init.headers || {});
@@ -431,20 +426,43 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [triggerRewardTransfer]
   );
 
+  const mergeMonotonicUser = useCallback(
+    (prev: UserProfileData | null, incoming: UserProfileData): UserProfileData => {
+      if (!prev || prev.uid !== incoming.uid) return incoming;
+      const prevSettledMs = Date.parse(prev.lastSettledAt || '') || 0;
+      const nextSettledMs = Date.parse(incoming.lastSettledAt || '') || 0;
+      // Ignore stale balance snapshot if a newer server settlement is already applied
+      if (nextSettledMs > 0 && prevSettledMs > 0 && nextSettledMs < prevSettledMs) {
+        return {
+          ...incoming,
+          crtBalance: prev.crtBalance,
+          lastSettledAt: prev.lastSettledAt,
+        };
+      }
+      return { ...prev, ...incoming };
+    },
+    []
+  );
+
   const syncUserFromServer = useCallback((nextUser: UserProfileData) => {
     if (!nextUser) return;
     setUser((prev) => {
-      if (prev && Number(nextUser.crtBalance) > Number(prev.crtBalance) + 0.01) {
-        const delta = Math.round((Number(nextUser.crtBalance) - Number(prev.crtBalance)) * 100) / 100;
+      const merged = mergeMonotonicUser(prev, nextUser);
+      if (
+        prev &&
+        prev.uid === nextUser.uid &&
+        Number(merged.crtBalance) > Number(prev.crtBalance) + 0.01
+      ) {
+        const delta = Math.round((Number(merged.crtBalance) - Number(prev.crtBalance)) * 100) / 100;
         triggerRewardTransfer(delta, 'balance_sync');
       }
-      return nextUser;
+      return merged;
     });
     setTickNow(Date.now());
     if (nextUser.tier === 'plus5' && !nextUser.plus5CelebrationShown) {
       setPlus5ModalOpen(true);
     }
-  }, [triggerRewardTransfer]);
+  }, [mergeMonotonicUser, triggerRewardTransfer]);
 
   const refreshSession = useCallback(async () => {
     try {
@@ -463,12 +481,10 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }),
       });
 
-      demoModeRef.current = false;
-      setDemoMode(false);
       setIamSetupRequired(false);
       setIamErrorMessage('');
       setConnectionError('');
-      setUser(data.user);
+      setUser((prev) => mergeMonotonicUser(prev, data.user));
       try {
         localStorage.setItem('coinsrise_active_uid', data.user.uid);
       } catch {
@@ -534,19 +550,10 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIamSetupRequired(true);
         setIamErrorMessage(err.message);
         setConnectionError('');
-        // Automatically activate clearly-labeled local DEMO MODE when server IAM is pending
-        demoModeRef.current = true;
-        setDemoMode(true);
-        setUser(getOrCreateDemoProfile() as UserProfileData);
       } else {
-        setConnectionError(err?.message || 'Unable to connect to the Coins Rise server.');
-        // Activate local DEMO MODE if live user has not yet loaded
-        setUser((prev) => {
-          if (prev && !demoModeRef.current) return prev;
-          demoModeRef.current = true;
-          setDemoMode(true);
-          return getOrCreateDemoProfile() as UserProfileData;
-        });
+        setConnectionError(
+          err?.message || 'Unable to connect to the live Coins Rise server. Please retry.'
+        );
       }
     } finally {
       setLoading(false);
@@ -566,11 +573,11 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         lastAuthUidRef.current = null;
         try {
           await ensureAnonymousSession();
-        } catch (err) {
+        } catch (err: any) {
           console.error('Anonymous sign-in error:', err);
-          demoModeRef.current = true;
-          setDemoMode(true);
-          setUser(getOrCreateDemoProfile() as UserProfileData);
+          setConnectionError(
+            err?.message || 'Firebase authentication could not initialize. Please retry.'
+          );
           setLoading(false);
         }
         return;
@@ -583,6 +590,8 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         sessionInitializedRef.current = true;
         if (uidChanged) {
           setUser(null);
+          setLastRewardEvent(null);
+          lastRewardTriggerRef.current = null;
           setLoading(true);
         }
         await refreshSession();
@@ -593,7 +602,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // Listen to notifications & live user profile doc from Firestore for cross-device sync
   useEffect(() => {
-    if (!authReady || !firebaseUser?.uid || iamSetupRequired || demoMode) return;
+    if (!authReady || !firebaseUser?.uid || iamSetupRequired) return;
     const uid = firebaseUser.uid;
     const path = `users/${uid}/notifications`;
     const q = query(
@@ -623,7 +632,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       (snap) => {
         if (!snap.exists()) return;
         const remote = snap.data() as UserProfileData;
-        setUser((prev) => (prev ? { ...prev, ...remote } : remote));
+        setUser((prev) => mergeMonotonicUser(prev, remote));
       },
       (err) => {
         console.warn('User profile listener notice:', err.message);
@@ -634,11 +643,11 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubNotifs();
       unsubUserDoc();
     };
-  }, [authReady, firebaseUser?.uid, iamSetupRequired, demoMode, apiFetch]);
+  }, [authReady, firebaseUser?.uid, iamSetupRequired, apiFetch, mergeMonotonicUser]);
 
   // Retry session initialization on wake-up/tab focus/visibility when user is not yet loaded
   useEffect(() => {
-    if (!authReady || user || offline || iamSetupRequired || demoMode) return;
+    if (!authReady || user || offline || iamSetupRequired) return;
     let cancelled = false;
     let attempts = 0;
 
@@ -672,11 +681,11 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       window.removeEventListener('focus', retryInit);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [authReady, user, offline, iamSetupRequired, demoMode, refreshSession]);
+  }, [authReady, user, offline, iamSetupRequired, refreshSession]);
 
   // Background periodic settlement every 45s + immediate throttled settlement on tab return / focus
   useEffect(() => {
-    if (!user || (!demoMode && (!authReady || iamSetupRequired))) return;
+    if (!user || !authReady || iamSetupRequired) return;
 
     const triggerServerSettle = () => {
       if (offline) return;
@@ -686,7 +695,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       apiFetch('/api/mining/settle', { method: 'POST' })
         .then((res) => {
           if (res?.user) {
-            setUser(res.user);
+            setUser((prev) => mergeMonotonicUser(prev, res.user));
             if (res.user.tier === 'plus5' && !res.user.plus5CelebrationShown) {
               setPlus5ModalOpen(true);
             }
@@ -714,7 +723,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
     };
-  }, [authReady, user?.uid, iamSetupRequired, demoMode, offline, apiFetch]);
+  }, [authReady, user?.uid, iamSetupRequired, offline, apiFetch]);
 
   const updatePreferences = useCallback(
     async (
@@ -738,18 +747,6 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         localStorage.setItem('coinsrise_tour_done_v1', 'true');
       }
       setUser((prev) => (prev ? { ...prev, ...patch } : prev));
-      if (demoMode) {
-        try {
-          const res = await apiFetch<{ user?: UserProfileData }>('/api/user/preferences', {
-            method: 'POST',
-            body: JSON.stringify({ ...patch, tourVersion: CURRENT_TOUR_VERSION }),
-          });
-          if (res?.user) setUser(res.user);
-        } catch {
-          // ignore local demo preference error
-        }
-        return;
-      }
       if (!firebaseUser?.uid || iamSetupRequired) return;
       const userPath = `users/${firebaseUser.uid}`;
       try {
@@ -795,42 +792,91 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [firebaseUser?.uid, apiFetch]
   );
 
-  const mapAuthErrorMessage = (err: any): string => {
+  const mapAuthErrorMessage = (err: any): { message: string; isConflict: boolean; code: string } => {
     const code = String(err?.code || '');
     if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use') {
-      return 'That Google account or email is already linked to an existing Coins Rise account. Use "Sign In to Existing Account" below to load it.';
+      return {
+        isConflict: true,
+        code,
+        message:
+          'This Google account or email is already linked to another Coins Rise account. No balances were overwritten or merged. Switch to "Load Existing Account" below to sign in safely and recover that account.',
+      };
     }
     if (code === 'auth/popup-blocked') {
-      return 'Pop-up was blocked by your browser. Allow pop-ups for this site or link with Email & Password below.';
+      return {
+        isConflict: false,
+        code,
+        message: 'Pop-up was blocked by your browser. Allow pop-ups for this site or link with Email & Password below.',
+      };
     }
     if (code === 'auth/popup-closed-by-user') {
-      return 'Google sign-in window was closed before completing.';
+      return {
+        isConflict: false,
+        code,
+        message: 'Google sign-in window was closed before completing.',
+      };
     }
     if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-      return 'Incorrect email or password. Double-check your credentials or request a password reset.';
+      return {
+        isConflict: false,
+        code,
+        message: 'Incorrect email or password. Double-check your credentials or request a password reset.',
+      };
     }
     if (code === 'auth/weak-password') {
-      return 'Please choose a stronger password (at least 6 characters).';
+      return {
+        isConflict: false,
+        code,
+        message: 'Please choose a stronger password (at least 6 characters).',
+      };
     }
     if (code === 'auth/invalid-email') {
-      return 'Please enter a valid email address.';
+      return {
+        isConflict: false,
+        code,
+        message: 'Please enter a valid email address.',
+      };
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        isConflict: false,
+        code,
+        message: 'This sign-in provider is not enabled yet in Firebase Console → Authentication → Sign-in method.',
+      };
     }
     if (code === 'auth/unauthorized-domain') {
-      return 'This preview domain is not yet in Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings, or test on your public site.';
+      return {
+        isConflict: false,
+        code,
+        message: 'This domain is not yet in Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains.',
+      };
     }
-    return err?.message || 'Account sign-in / linking failed.';
+    return {
+      isConflict: false,
+      code,
+      message: err?.message || 'Account sign-in / linking failed.',
+    };
   };
 
   const linkWithGoogle = useCallback(async (): Promise<boolean> => {
     setAccountAuthBusy(true);
+    setAccountAuthStatus(null);
     try {
       const updated = await linkAnonymousWithGoogle();
       setFirebaseUser(updated);
       await refreshSession();
-      notify('success', `Account linked to ${updated.email || 'Google'}! Your CRT balance is now synced across devices.`);
+      const msg = `Account Protected! Google (${updated.email || 'Google Account'}) is now linked to UID ${updated.uid}. Your CRT balance, tier, referrals, and history were preserved.`;
+      setAccountAuthStatus({ type: 'success', message: msg });
+      notify('success', msg);
       return true;
     } catch (err: any) {
-      notify('error', mapAuthErrorMessage(err));
+      const mapped = mapAuthErrorMessage(err);
+      setAccountAuthStatus({
+        type: mapped.isConflict ? 'conflict' : 'error',
+        code: mapped.code,
+        message: mapped.message,
+      });
+      notify('error', mapped.message);
       return false;
     } finally {
       setAccountAuthBusy(false);
@@ -839,14 +885,25 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const signInExistingGoogle = useCallback(async (): Promise<boolean> => {
     setAccountAuthBusy(true);
+    setAccountAuthStatus(null);
     try {
       const signedUser = await signInWithGoogleAccount();
       setFirebaseUser(signedUser);
+      setLastRewardEvent(null);
+      lastRewardTriggerRef.current = null;
       await refreshSession();
-      notify('success', `Signed in to ${signedUser.email || 'your Google Coins Rise account'}!`);
+      const msg = `Recovered your Google Coins Rise account (${signedUser.email || signedUser.uid}). Original balance & history loaded.`;
+      setAccountAuthStatus({ type: 'success', message: msg });
+      notify('success', msg);
       return true;
     } catch (err: any) {
-      notify('error', mapAuthErrorMessage(err));
+      const mapped = mapAuthErrorMessage(err);
+      setAccountAuthStatus({
+        type: mapped.isConflict ? 'conflict' : 'error',
+        code: mapped.code,
+        message: mapped.message,
+      });
+      notify('error', mapped.message);
       return false;
     } finally {
       setAccountAuthBusy(false);
@@ -856,14 +913,23 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const linkWithEmail = useCallback(
     async (email: string, password: string): Promise<boolean> => {
       setAccountAuthBusy(true);
+      setAccountAuthStatus(null);
       try {
         const updated = await linkAnonymousWithEmail(email, password);
         setFirebaseUser(updated);
         await refreshSession();
-        notify('success', `Email ${updated.email || email} linked! You can now sign in from any browser or phone.`);
+        const msg = `Account Protected! Email ${updated.email || email} is now linked to UID ${updated.uid}. Your CRT balance, tier, referrals, and history were preserved.`;
+        setAccountAuthStatus({ type: 'success', message: msg });
+        notify('success', msg);
         return true;
       } catch (err: any) {
-        notify('error', mapAuthErrorMessage(err));
+        const mapped = mapAuthErrorMessage(err);
+        setAccountAuthStatus({
+          type: mapped.isConflict ? 'conflict' : 'error',
+          code: mapped.code,
+          message: mapped.message,
+        });
+        notify('error', mapped.message);
         return false;
       } finally {
         setAccountAuthBusy(false);
@@ -875,14 +941,25 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const signInExistingEmail = useCallback(
     async (email: string, password: string): Promise<boolean> => {
       setAccountAuthBusy(true);
+      setAccountAuthStatus(null);
       try {
         const signedUser = await signInWithEmailAccount(email, password);
         setFirebaseUser(signedUser);
+        setLastRewardEvent(null);
+        lastRewardTriggerRef.current = null;
         await refreshSession();
-        notify('success', `Signed in as ${signedUser.email || email}! Balance synced.`);
+        const msg = `Recovered your Coins Rise account (${signedUser.email || email}). Original balance & history loaded.`;
+        setAccountAuthStatus({ type: 'success', message: msg });
+        notify('success', msg);
         return true;
       } catch (err: any) {
-        notify('error', mapAuthErrorMessage(err));
+        const mapped = mapAuthErrorMessage(err);
+        setAccountAuthStatus({
+          type: mapped.isConflict ? 'conflict' : 'error',
+          code: mapped.code,
+          message: mapped.message,
+        });
+        notify('error', mapped.message);
         return false;
       } finally {
         setAccountAuthBusy(false);
@@ -894,16 +971,23 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const sendPasswordReset = useCallback(
     async (email: string): Promise<boolean> => {
       if (!email.trim()) {
-        notify('error', 'Enter your linked email address first.');
+        const msg = 'Enter your linked email address first.';
+        setAccountAuthStatus({ type: 'error', message: msg });
+        notify('error', msg);
         return false;
       }
       setAccountAuthBusy(true);
+      setAccountAuthStatus(null);
       try {
         await sendAccountPasswordReset(email);
-        notify('success', `Password reset link sent to ${email.trim()}.`);
+        const msg = `Password reset link sent to ${email.trim()}.`;
+        setAccountAuthStatus({ type: 'success', message: msg });
+        notify('success', msg);
         return true;
       } catch (err: any) {
-        notify('error', mapAuthErrorMessage(err));
+        const mapped = mapAuthErrorMessage(err);
+        setAccountAuthStatus({ type: 'error', code: mapped.code, message: mapped.message });
+        notify('error', mapped.message);
         return false;
       } finally {
         setAccountAuthBusy(false);
@@ -997,8 +1081,6 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     loading,
     iamSetupRequired,
     iamErrorMessage,
-    demoMode,
-    enterDemoMode,
     rewardPulseKey,
     lastRewardEvent,
     triggerRewardTransfer,
@@ -1030,6 +1112,8 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     nextDailyRewardCrt,
     nextDailyScheduleDay,
     accountAuthBusy,
+    accountAuthStatus,
+    clearAccountAuthStatus,
     linkWithGoogle,
     signInExistingGoogle,
     linkWithEmail,

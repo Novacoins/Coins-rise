@@ -41,6 +41,12 @@ const ReferralPage = lazy(() =>
 const UpgradePage = lazy(() =>
   import('./pages/EconomyPages').then((m) => ({ default: m.UpgradePage }))
 );
+const Plus2InfoPage = lazy(() =>
+  import('./pages/TierInfoPages').then((m) => ({ default: m.Plus2InfoPage }))
+);
+const Plus5InfoPage = lazy(() =>
+  import('./pages/TierInfoPages').then((m) => ({ default: m.Plus5InfoPage }))
+);
 const RedeemPage = lazy(() =>
   import('./pages/EconomyPages').then((m) => ({ default: m.RedeemPage }))
 );
@@ -134,6 +140,10 @@ const PageRouter: React.FC = () => {
         return <ReferralPage />;
       case 'upgrade':
         return <UpgradePage />;
+      case 'plus2-info':
+        return <Plus2InfoPage />;
+      case 'plus5-info':
+        return <Plus5InfoPage />;
       case 'redeem':
         return <RedeemPage />;
       case 'wallet':

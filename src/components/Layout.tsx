@@ -106,6 +106,8 @@ const ROUTE_ICONS: Record<PageRoute, React.FC<{ className?: string }>> = {
   'mining-boost': Zap,
   referral: Users,
   upgrade: Rocket,
+  'plus2-info': Info,
+  'plus5-info': TrendingUp,
   redeem: RedeemExchangeIcon,
   wallet: Wallet,
   'crypto-market': TrendingUp,
@@ -135,7 +137,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     offline,
     loading,
     iamSetupRequired,
-    demoMode,
     connectionError,
     refreshSession,
     notifications,
@@ -454,31 +455,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
         )}
 
-        {/* Clearly Labeled Browser-Local DEMO MODE Banner (never claims cross-device sync) */}
-        {demoMode && (
-          <div className="bg-[#1b1407] border-b border-amber-400/50 px-4 py-2 text-xs text-amber-100">
-            <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-400 text-black font-extrabold text-[10px] tracking-wider uppercase shrink-0">
-                  DEMO MODE
-                </span>
-                <span>
-                  Live Firebase/backend sync is currently unavailable. Mining, +5 CRT taps, +200 CRT daily rewards, and Market Challenges are running locally in this browser only (not synced across devices).
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => refreshSession()}
-                className="px-3 py-1 rounded-lg bg-[#f5b726] text-black font-bold text-[11px] hover:bg-[#fbbf24] self-start sm:self-auto shrink-0 cursor-pointer"
-              >
-                Retry Live Sync
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* IAM Setup Notice */}
-        {iamSetupRequired && !demoMode && (
+        {iamSetupRequired && (
           <div className="bg-[#1b1206] border-b border-amber-500/45 px-4 py-2.5 text-xs text-amber-200">
             <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -499,7 +477,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         )}
 
         {/* Render Free-Tier Wake-Up / Server Reconnect Notice */}
-        {!loading && !user && !offline && !iamSetupRequired && !demoMode && (
+        {!loading && !user && !offline && !iamSetupRequired && (
           <div className="bg-[#161108] border-b border-amber-500/35 px-4 py-2.5 text-xs text-amber-100">
             <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <span>

@@ -508,28 +508,28 @@
   animation: crtDigitRightTick 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Reward coin transfer floating smoothly into balance bar */
+/* Reward coin transfer floating cleanly above balance bar without overlapping digits */
 @keyframes rewardBalanceFloat {
   0% {
     opacity: 0;
-    transform: translate3d(18px, 16px, 0) scale(0.72);
+    transform: translate3d(0px, 2px, 0) scale(0.84);
   }
-  25% {
+  20% {
     opacity: 1;
-    transform: translate3d(4px, 0px, 0) scale(1.06);
+    transform: translate3d(0px, -2px, 0) scale(1.02);
   }
   75% {
     opacity: 0.95;
-    transform: translate3d(-4px, -6px, 0) scale(0.96);
+    transform: translate3d(0px, -9px, 0) scale(0.98);
   }
   100% {
     opacity: 0;
-    transform: translate3d(-10px, -14px, 0) scale(0.8);
+    transform: translate3d(0px, -16px, 0) scale(0.9);
   }
 }
 
 .animate-reward-transfer {
-  animation: rewardBalanceFloat 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: rewardBalanceFloat 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* Friendly celebratory float for flanking characters in Daily Reward popup */
@@ -643,3 +643,60 @@
     transform: none !important;
   }
 }
+
+/* Cinematic 5-bar Financial Chart Animations */
+@keyframes crBorderLightSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes crBarBreathe {
+  0%,
+  100% {
+    transform: scaleY(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: scaleY(1.07);
+    filter: brightness(1.14);
+  }
+}
+
+@keyframes crZigzagTravel {
+  0% {
+    stroke-dashoffset: 51.2;
+    opacity: 0.92;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.cr-chart-border-spinner {
+  animation: crBorderLightSpin 3.8s linear infinite;
+}
+
+.cr-chart-bar-anim {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: crBarBreathe 3.2s ease-in-out infinite;
+}
+
+.cr-chart-zigzag-runner {
+  stroke-dasharray: 18 33.2;
+  animation: crZigzagTravel 2.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cr-chart-border-spinner,
+  .cr-chart-bar-anim,
+  .cr-chart-zigzag-runner {
+    animation: none !important;
+  }
+}
+

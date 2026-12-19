@@ -162,9 +162,14 @@ export async function ensureAnonymousSession(): Promise<User> {
 
 export async function linkAnonymousWithGoogle(): Promise<User> {
   const current = auth.currentUser || (await ensureAnonymousSession());
+  const originalUid = current.uid;
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await linkWithPopup(current, provider);
+  if (cred.user.uid !== originalUid) {
+    throw new Error('Account linking UID mismatch detected. Operation aborted safely.');
+  }
+  await cred.user.getIdToken(true);
   return cred.user;
 }
 
@@ -173,13 +178,19 @@ export async function signInWithGoogleAccount(): Promise<User> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
+  await cred.user.getIdToken(true);
   return cred.user;
 }
 
 export async function linkAnonymousWithEmail(email: string, password: string): Promise<User> {
   const current = auth.currentUser || (await ensureAnonymousSession());
+  const originalUid = current.uid;
   const credential = EmailAuthProvider.credential(email.trim(), password);
   const cred = await linkWithCredential(current, credential);
+  if (cred.user.uid !== originalUid) {
+    throw new Error('Account linking UID mismatch detected. Operation aborted safely.');
+  }
+  await cred.user.getIdToken(true);
   return cred.user;
 }
 

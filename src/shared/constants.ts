@@ -15,6 +15,8 @@ export type PageRoute =
   | 'mining-boost'
   | 'referral'
   | 'upgrade'
+  | 'plus2-info'
+  | 'plus5-info'
   | 'redeem'
   | 'wallet'
   | 'crypto-market'

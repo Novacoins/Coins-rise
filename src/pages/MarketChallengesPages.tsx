@@ -98,7 +98,6 @@ export const MarketChallengesHubPage: React.FC = () => {
     navigate,
     apiFetch,
     iamSetupRequired,
-    demoMode,
     rewardPulseKey,
     lastRewardEvent,
   } = useCoinsRise();
@@ -107,7 +106,7 @@ export const MarketChallengesHubPage: React.FC = () => {
   >({});
 
   useEffect(() => {
-    if (iamSetupRequired && !demoMode) return;
+    if (iamSetupRequired) return;
     apiFetch('/api/challenges/summary')
       .then((res) => {
         if (Array.isArray(res?.challenges)) {
@@ -119,7 +118,7 @@ export const MarketChallengesHubPage: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [apiFetch, iamSetupRequired, demoMode]);
+  }, [apiFetch, iamSetupRequired]);
 
   return (
     <div className="max-w-4xl mx-auto space-y-4 pb-6">
@@ -155,10 +154,11 @@ export const MarketChallengesHubPage: React.FC = () => {
             <div className="text-[10px] uppercase tracking-wider text-stone-400">Unified CRT</div>
             <CrtBalanceDisplay
               formattedValue={liveCrtFormatted9}
+              tier={user?.tier || 'plus2'}
               reducedMotion={Boolean(user?.reducedMotion)}
               rewardPulseKey={rewardPulseKey}
               lastRewardAmount={lastRewardEvent?.amountCrt || 0}
-              className="font-mono-tabular text-base font-extrabold text-[#f5b726]"
+              className="font-mono-tabular text-base font-extrabold text-white"
               unitClassName="text-xs font-bold text-[#fde68a]"
             />
           </div>
@@ -211,7 +211,6 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
     navigate,
     notify,
     iamSetupRequired,
-    demoMode,
     rewardPulseKey,
     lastRewardEvent,
   } = useCoinsRise();
@@ -235,7 +234,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
   const submittingRef = useRef<boolean>(false);
 
   const loadChallengeStatus = useCallback(async () => {
-    if (iamSetupRequired && !demoMode) return;
+    if (iamSetupRequired) return;
     try {
       const status = await apiFetch(`/api/challenges/${challengeId}/status`);
       if (typeof status?.dailyUsed === 'number') setDailyUsed(status.dailyUsed);
@@ -245,11 +244,11 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
     } catch {
       // Non-fatal
     }
-  }, [apiFetch, challengeId, iamSetupRequired, demoMode]);
+  }, [apiFetch, challengeId, iamSetupRequired]);
 
   const startNewRound = useCallback(
     async (preservePopup = false) => {
-      if (iamSetupRequired && !demoMode) {
+      if (iamSetupRequired) {
         setPhase('error');
         setErrorMsg('Firebase connection setup is required before starting challenge rounds.');
         return;
@@ -307,7 +306,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
         );
       }
     },
-    [apiFetch, challengeId, def.dataNotice, def.question, def.title, iamSetupRequired, demoMode]
+    [apiFetch, challengeId, def.dataNotice, def.question, def.title, iamSetupRequired]
   );
 
   useEffect(() => {
@@ -317,7 +316,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
     loadChallengeStatus();
     startNewRound(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [challengeId, iamSetupRequired, demoMode]);
+  }, [challengeId, iamSetupRequired]);
 
   // Smooth 60fps requestAnimationFrame loop for both Three-Colour Race & Market Wave
   useEffect(() => {
@@ -387,9 +386,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
         }
         setBalanceFlash(true);
         window.setTimeout(() => setBalanceFlash(false), 1100);
-        if (!demoMode) {
-          refreshSession();
-        }
+        refreshSession();
       } else {
         playCandleImpactBoom(user?.soundEnabled ?? true);
       }
@@ -461,7 +458,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
 
           <div className="flex items-center gap-2 flex-wrap">
             <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-amber-950/60 border-[#f5b726]/45 text-[#fde68a]">
-              {demoMode ? 'Demo Mode · Local' : def.dataNotice}
+              {def.dataNotice}
             </span>
             <button
               type="button"
@@ -506,10 +503,11 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
               </div>
               <CrtBalanceDisplay
                 formattedValue={liveCrtFormatted9}
+                tier={user?.tier || 'plus2'}
                 reducedMotion={Boolean(user?.reducedMotion)}
                 rewardPulseKey={rewardPulseKey}
                 lastRewardAmount={lastRewardEvent?.amountCrt || 0}
-                className="font-mono-tabular text-sm font-extrabold text-[#f5b726]"
+                className="font-mono-tabular text-sm font-extrabold text-white"
                 unitClassName="text-xs font-bold text-[#fde68a]"
                 testId="challenge-crt-balance"
               />

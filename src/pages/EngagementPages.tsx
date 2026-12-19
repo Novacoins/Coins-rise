@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Calendar,
   CandlestickChart,
   CheckCircle2,
   Clock,
@@ -14,7 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 import { useCoinsRise } from '../context/CoinsRiseContext';
 import {
   ACHIEVEMENTS_CATALOG,
@@ -62,7 +61,6 @@ export const DailyRewardPage: React.FC = () => {
     navigate,
     notify,
     iamSetupRequired,
-    demoMode,
     rewardPulseKey,
     lastRewardEvent,
     lagosTodayKey,
@@ -79,8 +77,6 @@ export const DailyRewardPage: React.FC = () => {
   } | null>(null);
   const [giftImgError, setGiftImgError] = useState(false);
   const [countdown, setCountdown] = useState(() => formatCountdown(getMsUntilNextAfricaLagosMidnight()));
-  const [previousClaims, setPreviousClaims] = useState<any[]>([]);
-  const [loadingClaims, setLoadingClaims] = useState(true);
   const [challengeStats, setChallengeStats] = useState<
     Record<string, ChallengeDailyProgressItem>
   >({});
@@ -107,37 +103,7 @@ export const DailyRewardPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (demoMode) {
-      apiFetch('/api/user/daily-claims')
-        .then((res) => setPreviousClaims(res?.claims || []))
-        .catch(() => {})
-        .finally(() => setLoadingClaims(false));
-      return;
-    }
-    if (!firebaseUser?.uid || iamSetupRequired) {
-      setLoadingClaims(false);
-      return;
-    }
-    const uid = firebaseUser.uid;
-    getDocs(
-      query(
-        collection(db, `users/${uid}/dailyClaims`),
-        where('userId', '==', uid),
-        orderBy('claimedAt', 'desc'),
-        limit(14)
-      )
-    )
-      .then((snap) => setPreviousClaims(snap.docs.map((d) => ({ id: d.id, ...d.data() }))))
-      .catch(() =>
-        apiFetch('/api/user/daily-claims')
-          .then((res) => setPreviousClaims(res?.claims || []))
-          .catch(() => {})
-      )
-      .finally(() => setLoadingClaims(false));
-  }, [firebaseUser?.uid, user?.lastDailyClaimDate, iamSetupRequired, demoMode, apiFetch]);
-
-  useEffect(() => {
-    if ((!firebaseUser?.uid && !demoMode) || (iamSetupRequired && !demoMode)) return;
+    if (!firebaseUser?.uid || iamSetupRequired) return;
     apiFetch('/api/challenges/summary')
       .then((res) => {
         if (Array.isArray(res?.challenges)) {
@@ -149,7 +115,7 @@ export const DailyRewardPage: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [firebaseUser?.uid, iamSetupRequired, demoMode, apiFetch]);
+  }, [firebaseUser?.uid, iamSetupRequired, apiFetch]);
 
   const handleCollect = async () => {
     if (claiming || claimedToday) return;
@@ -171,13 +137,7 @@ export const DailyRewardPage: React.FC = () => {
           colors: ['#f5b726', '#fde68a', '#22c55e'],
         });
       }
-      if (!demoMode) {
-        await refreshSession();
-      } else {
-        apiFetch('/api/user/daily-claims')
-          .then((cRes) => setPreviousClaims(cRes?.claims || []))
-          .catch(() => {});
-      }
+      await refreshSession();
       notify(
         'success',
         `Collected +${awarded} CRT Daily Reward (Day ${dayNum} · ${streak}d streak)!`
@@ -323,7 +283,7 @@ export const DailyRewardPage: React.FC = () => {
             <button
               type="button"
               onClick={handleCollect}
-              disabled={claiming || claimedToday || (iamSetupRequired && !demoMode)}
+              disabled={claiming || claimedToday || iamSetupRequired}
               className={`relative z-10 min-h-[48px] px-6 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
                 claimedToday
                   ? 'bg-emerald-950/75 border border-emerald-500/45 text-emerald-300 cursor-default'
@@ -471,7 +431,15 @@ export const DailyRewardPage: React.FC = () => {
           </div>
 
           <p className="text-xs text-white border-t border-stone-800/90 pt-3 leading-relaxed">
-            Daily rewards award an exact <strong className="text-[#fde68a]">+200 CRT</strong> once per {DAILY_RESET_TIMEZONE} day across your 7-day streak cycle using atomic <code className="text-white font-mono">dailyClaims</code> protection, preserving prior claims and recording every reward in History.
+            Daily rewards award an exact <strong className="text-[#fde68a]">+200 CRT</strong> once per {DAILY_RESET_TIMEZONE} day across your 7-day streak cycle using atomic <code className="text-white font-mono">dailyClaims</code> protection, preserving prior claims and recording every reward in{' '}
+            <button
+              type="button"
+              onClick={() => navigate('history')}
+              className="text-[#fde68a] underline underline-offset-2 hover:text-[#f5b726] cursor-pointer font-semibold"
+            >
+              History
+            </button>
+            .
           </p>
         </div>
       </div>
@@ -483,45 +451,6 @@ export const DailyRewardPage: React.FC = () => {
         reducedMotion={Boolean(user?.reducedMotion)}
       />
 
-      {/* Previous Daily Rewards List */}
-      <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-white flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-[#f5b726]" />
-            Daily Reward History
-          </h2>
-          <span className="text-[11px] text-stone-400">Latest 14 verified claims</span>
-        </div>
-
-        {loadingClaims ? (
-          <div className="text-xs text-stone-400 py-4 text-center">Loading claim history…</div>
-        ) : previousClaims.length === 0 ? (
-          <div className="text-xs text-stone-400 py-4 text-center">
-            No previous daily reward claims recorded yet. Collect +{nextDailyRewardCrt} CRT above to start your streak!
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {previousClaims.map((c) => (
-              <div
-                key={c.id}
-                className="rounded-xl bg-black/40 border border-stone-800 px-3.5 py-2.5 flex items-center justify-between text-xs"
-              >
-                <div>
-                  <div className="font-semibold text-white">
-                    Day {c.scheduleDay || c.streakDay} Claim · Streak {c.streakDay} ({c.dateKey} {c.timezone || 'UTC'})
-                  </div>
-                  <div className="text-[11px] text-stone-400">
-                    {new Date(c.claimedAt).toLocaleString()}
-                  </div>
-                </div>
-                <div className="font-mono-tabular font-bold text-[#f5b726]">
-                  +{c.rewardAmount ?? c.amountCrt} CRT
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
       {/* Daily Reward Claimed Popup with Flanking Smiling Pepe-Style Characters */}
       {claimCelebration && (
         <div
@@ -669,10 +598,11 @@ export const DailyRewardPage: React.FC = () => {
                     </span>
                     <CrtBalanceDisplay
                       formattedValue={liveCrtFormatted9}
+                      tier={user?.tier || 'plus2'}
                       reducedMotion={Boolean(user?.reducedMotion)}
                       rewardPulseKey={rewardPulseKey}
                       lastRewardAmount={lastRewardEvent?.amountCrt || claimCelebration.amount}
-                      className="font-mono-tabular text-sm font-extrabold text-[#fde68a]"
+                      className="font-mono-tabular text-sm font-extrabold text-white"
                       unitClassName="text-[11px] font-bold text-[#f5b726]"
                       testId="daily-popup-crt-balance"
                     />
@@ -908,7 +838,7 @@ export const AchievementsPage: React.FC = () => {
       })()}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        {ACHIEVEMENTS_CATALOG.map((ach) => {
+        {ACHIEVEMENTS_CATALOG.map((ach, achIdx) => {
           const current = getMetricValue(ach.metric);
           const serverRecord = achStateMap[ach.id];
           const unlocked = Boolean(serverRecord?.unlocked) || current >= ach.target;
@@ -916,9 +846,29 @@ export const AchievementsPage: React.FC = () => {
           const pct = Math.min(100, (current / ach.target) * 100);
           const remaining = Math.max(0, ach.target - current);
 
+          const cardBadgeMap: Record<
+            string,
+            { tier: Exclude<VerificationBadgeTier, ''>; threshold: number }
+          > = {
+            referral_star: { tier: 'black', threshold: 7 },
+            community_member: { tier: 'yellow', threshold: 8 },
+            mining_champion: { tier: 'green', threshold: 9 },
+            crt_millionaire: { tier: 'blue', threshold: 10 },
+          };
+          const cardBadge = cardBadgeMap[ach.id] || null;
+          const totalUnlockedCount = Math.max(
+            ACHIEVEMENTS_CATALOG.filter(
+              (a) => achStateMap[a.id]?.unlocked || getMetricValue(a.metric) >= a.target
+            ).length,
+            user?.completedAchievementsCount || 0
+          );
+          const cardBadgeEarned = Boolean(cardBadge && totalUnlockedCount >= cardBadge.threshold);
+
           return (
             <div
               key={ach.id}
+              data-achievement-number={achIdx + 1}
+              data-achievement-id={ach.id}
               className={`rounded-2xl border p-4 flex gap-4 items-start transition-colors ${
                 unlocked
                   ? 'bg-gradient-to-br from-[#17130a] to-[#0d110c] border-[#f5b726]/65'
@@ -928,8 +878,29 @@ export const AchievementsPage: React.FC = () => {
               <MetallicBadge3D metal={ach.metal} unlocked={unlocked} achievementId={ach.id} />
               <div className="flex-1 min-w-0 space-y-2">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-bold text-white leading-tight">{ach.name}</h2>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h2 className="text-base font-bold text-white leading-tight">{ach.name}</h2>
+                      {cardBadge && (
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            cardBadgeEarned ? '' : 'opacity-60 grayscale-[35%]'
+                          }`}
+                          title={
+                            cardBadgeEarned
+                              ? `${VERIFICATION_BADGE_INFO[cardBadge.tier].label} earned (${cardBadge.threshold}/10 milestone reached)`
+                              : `Locked · Unlocks at ${cardBadge.threshold}/10 completed achievements`
+                          }
+                        >
+                          <VerificationBadge tier={cardBadge.tier} size="sm" showLabel={cardBadgeEarned} />
+                          {!cardBadgeEarned && (
+                            <span className="text-[10px] font-semibold text-stone-400 whitespace-nowrap">
+                              Unlocks at {cardBadge.threshold}/10
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] text-stone-300 capitalize mt-0.5">
                       {ach.metal} Tier ·{' '}
                       <span className="text-[#f5b726] font-mono-tabular font-semibold">

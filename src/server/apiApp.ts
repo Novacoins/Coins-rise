@@ -404,6 +404,10 @@ function isAllowedCorsOrigin(origin: string): boolean {
   if (!clean) return false;
 
   const exactAllowed = new Set<string>([
+    'https://coinsrise.online',
+    'https://www.coinsrise.online',
+    'https://coins-rise-a2d48.web.app',
+    'https://coins-rise-a2d48.firebaseapp.com',
     'https://coins-rise.web.app',
     'https://coins-rise.firebaseapp.com',
   ]);
@@ -1002,7 +1006,16 @@ export function createApiApp(): Express {
           dailyTapCount: nextDailyTapCount,
           dailyTapDate: todayKey,
           miningActions: nextMiningActions,
-          isAnonymous: req.user!.firebase?.sign_in_provider === 'anonymous',
+          isAnonymous: (() => {
+            const identities = (req.user!.firebase?.identities || {}) as Record<string, unknown>;
+            const signInProv = req.user!.firebase?.sign_in_provider || '';
+            const hasLinked =
+              Boolean(identities['google.com']) ||
+              Boolean(identities['password']) ||
+              Boolean(signInProv && signInProv !== 'anonymous');
+            if (hasLinked) return false;
+            return data.isAnonymous === false ? false : true;
+          })(),
           linkedEmail: req.user!.email || data.linkedEmail || '',
           ...(deviceId && !data.deviceId ? { deviceId } : {}),
           lastDeviceSeenAt: nowIso,
@@ -3589,11 +3602,27 @@ export function createApiApp(): Express {
 
     const text = sanitizeText(req.body?.text, 1000);
     const parentId = sanitizeText(req.body?.parentId, 128);
+    const rawReqId = sanitizeText(req.body?.clientRequestId, 80);
+    const clientRequestId = /^[a-zA-Z0-9_-]{4,80}$/.test(rawReqId) ? rawReqId : '';
     const imageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : '';
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
 
     if (!text) {
       return res.status(400).json({ error: 'EMPTY_MESSAGE', message: 'Message text is required.' });
+    }
+
+    if (clientRequestId) {
+      const existingSnap = await adminDb
+        .doc(`communityMessages/msg_${uid}_${clientRequestId}`)
+        .get()
+        .catch(() => null);
+      if (existingSnap?.exists) {
+        return res.json({
+          id: existingSnap.id,
+          ...existingSnap.data(),
+          deduplicated: true,
+        });
+      }
     }
 
     const normalized = text.toLowerCase().replace(/\s+/g, ' ');
@@ -3653,7 +3682,19 @@ export function createApiApp(): Express {
           uploadCount += 1;
         }
 
-        const msgRef = adminDb.collection('communityMessages').doc();
+        const msgRef = clientRequestId
+          ? adminDb.doc(`communityMessages/msg_${uid}_${clientRequestId}`)
+          : adminDb.collection('communityMessages').doc();
+        if (clientRequestId) {
+          const dupSnap = await tx.get(msgRef);
+          if (dupSnap.exists) {
+            return {
+              id: dupSnap.id,
+              ...dupSnap.data(),
+              deduplicated: true,
+            };
+          }
+        }
         const authorCountry = getCountryByCode(userData.countryCode);
         const msgPayload = {
           authorUid: uid,
@@ -3665,6 +3706,7 @@ export function createApiApp(): Express {
           authorCountryFlag: authorCountry?.flag || '',
           authorVerificationBadge: (userData.verificationBadgeTier as VerificationBadgeTier) || '',
           parentId: parentId || '',
+          clientRequestId: clientRequestId || '',
           text,
           imageUrl: imageUrl || '',
           imageDataUrl: imageDataUrl || '',
@@ -4810,19 +4852,98 @@ export function createApiApp(): Express {
     const rawLimit = Number(req.query?.limit || 40);
     const pageSize = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 40;
     const beforeTs = sanitizeText(req.query?.before, 64);
-    try {
-      let q: FirebaseFirestore.Query = adminDb
-        .collection(`users/${uid}/ledger`)
-        .orderBy('timestamp', 'desc');
-      if (beforeTs) {
-        q = q.where('timestamp', '<', beforeTs);
+    const rawEventType = sanitizeText(req.query?.eventType, 120);
+
+    const ALLOWED_EVENT_TYPES = new Set([
+      'tap_reward',
+      'auto_mining',
+      'daily_reward',
+      'candletap_reward',
+      'market_challenge_reward',
+      'brain_challenge_reward',
+      'achievement_reward',
+      'referral_commission',
+      'task_reward',
+      'tier_change',
+      'upgrade_payment',
+      'redemption_debit',
+      'redemption_request',
+      'correction',
+      'reversal',
+    ]);
+
+    let eventTypes: string[] = [];
+    if (rawEventType && rawEventType !== 'all') {
+      if (rawEventType === 'redemption') {
+        eventTypes = ['redemption_debit', 'redemption_request'];
+      } else if (rawEventType === 'adjustment') {
+        eventTypes = ['correction', 'reversal'];
+      } else {
+        eventTypes = rawEventType
+          .split(',')
+          .map((t) => t.trim())
+          .filter((t) => ALLOWED_EVENT_TYPES.has(t));
       }
-      const snap = await q.limit(pageSize).get();
-      const entries = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const lastEntry = entries[entries.length - 1] as any;
+      if (eventTypes.length === 0) {
+        return res.json({ entries: [], hasMore: false, nextCursor: null });
+      }
+    }
+
+    try {
+      let entries: Array<Record<string, any>> = [];
+      let hasMore = false;
+
+      if (eventTypes.length === 0) {
+        let q: FirebaseFirestore.Query = adminDb
+          .collection(`users/${uid}/ledger`)
+          .orderBy('timestamp', 'desc');
+        if (beforeTs) {
+          q = q.where('timestamp', '<', beforeTs);
+        }
+        const snap = await q.limit(pageSize).get();
+        entries = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        hasMore = snap.docs.length === pageSize;
+      } else {
+        try {
+          let q: FirebaseFirestore.Query = adminDb.collection(`users/${uid}/ledger`);
+          q =
+            eventTypes.length === 1
+              ? q.where('eventType', '==', eventTypes[0])
+              : q.where('eventType', 'in', eventTypes);
+          q = q.orderBy('timestamp', 'desc');
+          if (beforeTs) {
+            q = q.where('timestamp', '<', beforeTs);
+          }
+          const snap = await q.limit(pageSize).get();
+          entries = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          hasMore = snap.docs.length === pageSize;
+        } catch {
+          // Graceful fallback when composite index (eventType, timestamp) is missing
+          const typeSet = new Set(eventTypes);
+          const snap =
+            eventTypes.length === 1
+              ? await adminDb
+                  .collection(`users/${uid}/ledger`)
+                  .where('eventType', '==', eventTypes[0])
+                  .get()
+              : await adminDb
+                  .collection(`users/${uid}/ledger`)
+                  .where('eventType', 'in', eventTypes)
+                  .get();
+          const allMatching: Array<Record<string, any>> = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Record<string, any>) } as Record<string, any>))
+            .filter((e) => typeSet.has(String(e.eventType || '')))
+            .filter((e) => !beforeTs || String(e.timestamp || '') < beforeTs)
+            .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+          entries = allMatching.slice(0, pageSize);
+          hasMore = allMatching.length > pageSize;
+        }
+      }
+
+      const lastEntry = entries[entries.length - 1];
       return res.json({
         entries,
-        hasMore: snap.docs.length === pageSize,
+        hasMore,
         nextCursor: lastEntry?.timestamp || null,
       });
     } catch (err) {
@@ -5397,29 +5518,51 @@ export function createApiApp(): Express {
       required: ['title', 'theme', 'questions'],
     };
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction:
-        'You create accurate, educational daily financial, crypto, blockchain literacy, risk-management, and quantitative reasoning multiple-choice challenges. Never invent fake live asset prices as current fact, never promise guaranteed investment returns, and ensure each question has strictly 4 distinct answer choices with one unambiguously correct option (correctIndex 0-3) and a crisp explanation.',
-      input: `Generate today's 5-question Coins Rise Daily Brain Challenge for date ${dateKey}. Mix 2 easy, 2 medium, and 1 hard question across: candlestick chart reading, blockchain security & self-custody, crypto market terminology, compounding/percentage math, and risk awareness. Keep prompts concise and clear on mobile screens. Each question must have exactly 4 options and timeLimitSeconds between 20 and 30. ${avoidClause}`,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: deckSchema,
-      },
-      generation_config: {
-        thinking_level: 'low',
-      },
-      store: false,
-    });
+    const modelCandidates = ['gemini-4-hydrogen', 'gemini-helium', 'gemini-3.5-flash-lite'];
+    let lastGenError: unknown = null;
 
-    const rawText = (interaction.output_text || '').trim();
-    if (!rawText) {
-      throw new Error('EMPTY_GEMINI_BRAIN_RESPONSE');
+    for (const model of modelCandidates) {
+      try {
+        const isHydrogen = model === 'gemini-4-hydrogen';
+        const interaction = await ai.interactions.create({
+          model,
+          system_instruction:
+            'You create accurate, educational daily financial, crypto, blockchain literacy, risk-management, and quantitative reasoning multiple-choice challenges. Never invent fake live asset prices as current fact, never promise guaranteed investment returns, and ensure each question has strictly 4 distinct answer choices with one unambiguously correct option (correctIndex 0-3) and a crisp explanation.',
+          input: `Generate today's 5-question Coins Rise Daily Brain Challenge for date ${dateKey}. Mix 2 easy, 2 medium, and 1 hard question across: candlestick chart reading, blockchain security & self-custody, crypto market terminology, compounding/percentage math, and risk awareness. Keep prompts concise and clear on mobile screens. Each question must have exactly 4 options and timeLimitSeconds between 20 and 30. ${avoidClause}`,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: deckSchema,
+          },
+          ...(isHydrogen ? { generation_config: { thinking_level: 'low' as const } } : {}),
+          store: false,
+        });
+
+        const rawText = (interaction.output_text || '').trim();
+        if (!rawText) {
+          throw new Error('EMPTY_GEMINI_BRAIN_RESPONSE');
+        }
+
+        const parsed = JSON.parse(rawText);
+        return validateBrainChallengeDeck(parsed, dateKey, 'gemini');
+      } catch (err: any) {
+        lastGenError = err;
+        const status = Number(err?.statusCode || err?.status || 0);
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`Daily Brain Challenge (${model}) fallback triggered:`, status || msg.slice(0, 140));
+        // Only abort immediately on invalid API key (401/403)
+        if (status === 401 || status === 403) {
+          throw new Error(`GEMINI_AUTH_ERROR: HTTP ${status}`);
+        }
+      }
     }
 
-    const parsed = JSON.parse(rawText);
-    return validateBrainChallengeDeck(parsed, dateKey, 'gemini');
+    const lastStatus = Number((lastGenError as any)?.statusCode || (lastGenError as any)?.status || 0);
+    const lastMsg = lastGenError instanceof Error ? lastGenError.message : String(lastGenError || 'Unknown error');
+    if (lastStatus === 429 || /rate limit|too_many_requests|quota/i.test(lastMsg)) {
+      throw new Error(`GEMINI_RATE_LIMITED: ${lastMsg.slice(0, 220)}`);
+    }
+    throw new Error(`GEMINI_BRAIN_ERROR: ${lastMsg.slice(0, 220)}`);
   }
 
   async function getOrCreateDailyBrainChallengeDeck(dateKey: string): Promise<StoredBrainChallengeDeck> {
@@ -5553,18 +5696,26 @@ export function createApiApp(): Express {
             'Daily Brain Challenge API secret is not configured on the server yet. Add your API key in Google AI Studio Secrets.',
         });
       }
+      const errStatus = Number(err?.statusCode || err?.status || 0);
       if (
+        errStatus === 429 ||
         msg.includes('BRAIN_') ||
         msg.includes('GEMINI') ||
         msg.includes('EXTERNAL_BRAIN_API') ||
         msg.includes('SyntaxError') ||
-        msg.includes('fetch')
+        msg.includes('fetch') ||
+        /rate limit|too_many_requests|quota/i.test(msg)
       ) {
-        console.error('Daily Brain Challenge API error:', msg);
-        return res.status(503).json({
-          error: 'BRAIN_CHALLENGE_UNAVAILABLE',
+        console.error('Daily Brain Challenge API error:', msg.slice(0, 260));
+        return res.status(errStatus === 429 || msg.includes('GEMINI_RATE_LIMITED') ? 429 : 503).json({
+          error:
+            errStatus === 429 || msg.includes('GEMINI_RATE_LIMITED')
+              ? 'BRAIN_CHALLENGE_RATE_LIMITED'
+              : 'BRAIN_CHALLENGE_UNAVAILABLE',
           message:
-            'Could not retrieve today’s verified Daily Brain Challenge from the API right now. Please try again in a moment.',
+            errStatus === 429 || msg.includes('GEMINI_RATE_LIMITED')
+              ? 'Daily Brain Challenge generation reached its temporary rate limit. Please try again shortly.'
+              : 'Could not retrieve today’s verified Daily Brain Challenge from the API right now. Please try again in a moment.',
         });
       }
       return handleFirestoreAdminError(err, res);

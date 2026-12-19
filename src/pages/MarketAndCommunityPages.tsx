@@ -405,15 +405,14 @@ async function compressImageToDataUrl(file: File, maxBytes = 140_000): Promise<s
   });
 }
 
-type CommunitySortMode = 'latest' | 'oldest' | 'most_reactions' | 'most_replies' | 'most_active';
+type CommunitySortMode = 'oldest' | 'most_reactions' | 'most_replies' | 'most_active';
 
 const COMMUNITY_SORT_OPTIONS: Array<{
   id: CommunitySortMode;
   label: string;
   description: string;
 }> = [
-  { id: 'latest', label: 'Latest', description: 'Newest messages first' },
-  { id: 'oldest', label: 'Oldest', description: 'Oldest messages first' },
+  { id: 'oldest', label: 'Oldest First', description: 'Oldest at top, newest at bottom' },
   { id: 'most_reactions', label: 'Most Reactions', description: 'Highest total reactions' },
   { id: 'most_replies', label: 'Most Replies', description: 'Most thread replies' },
   { id: 'most_active', label: 'Most Active', description: 'Most recent reply or edit' },
@@ -457,7 +456,7 @@ export const CommunityPage: React.FC = () => {
   const [syncChannel, setSyncChannel] = useState<'connecting' | 'firestore' | 'sse' | 'paused'>('connecting');
   const [msgLimit, setMsgLimit] = useState(50);
   const [hasMore, setHasMore] = useState(false);
-  const [sortMode, setSortMode] = useState<CommunitySortMode>('latest');
+  const [sortMode, setSortMode] = useState<CommunitySortMode>('oldest');
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
   const [reactingIds, setReactingIds] = useState<Record<string, boolean>>({});
   const [text, setText] = useState('');
@@ -522,7 +521,7 @@ export const CommunityPage: React.FC = () => {
     if (nearEdge) {
       setShowJumpLatest(false);
       setPendingNewCount(0);
-    } else if (sortMode === 'oldest' || sortMode === 'latest') {
+    } else if (sortMode === 'oldest') {
       setShowJumpLatest(true);
     }
   }, [sortMode]);
@@ -534,8 +533,9 @@ export const CommunityPage: React.FC = () => {
         const list = res.messages || [];
         setMessages(list);
         setHasMore(list.length >= limitCount && limitCount < 150);
-      } catch {
-        // handled silently if IAM pending
+        setChatError('');
+      } catch (err: any) {
+        setChatError(err?.message || 'Unable to load community messages from the live server.');
       } finally {
         setLoading(false);
       }
@@ -641,7 +641,8 @@ export const CommunityPage: React.FC = () => {
         setLoading(false);
       },
       () => {
-        // Fallback cleanly to authenticated SSE real-time stream
+        // Immediately load approved messages via backend fallback & start SSE real-time stream
+        loadFeedFallback(msgLimit);
         startSseStream();
       }
     );
@@ -809,6 +810,7 @@ export const CommunityPage: React.FC = () => {
         }
       }
 
+      const clientRequestId = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
       const res = await apiFetch('/api/community/message', {
         method: 'POST',
         body: JSON.stringify({
@@ -816,6 +818,7 @@ export const CommunityPage: React.FC = () => {
           parentId: replyTo?.id || '',
           imageUrl: uploadedUrl,
           imageDataUrl: inlineDataUrl,
+          clientRequestId,
         }),
       });
       setText('');
@@ -835,7 +838,9 @@ export const CommunityPage: React.FC = () => {
         if (syncChannel !== 'firestore') {
           await loadFeedFallback(msgLimit);
         }
-        window.setTimeout(() => scrollToLatestEdge('smooth'), 80);
+        window.requestAnimationFrame(() => {
+          window.setTimeout(() => scrollToLatestEdge('smooth'), 60);
+        });
       }
       await refreshSession();
     } catch (err: any) {
@@ -954,22 +959,32 @@ export const CommunityPage: React.FC = () => {
     }
   };
 
+  const dedupedMessages = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const m of messages) {
+      if (m && typeof m.id === 'string' && m.id.length > 0) {
+        byId.set(m.id, m);
+      }
+    }
+    return Array.from(byId.values());
+  }, [messages]);
+
   const repliesByParent = useMemo(() => {
     const map: Record<string, any[]> = {};
-    messages
+    dedupedMessages
       .filter((m) => m.parentId)
       .forEach((m) => {
         map[m.parentId] = map[m.parentId] || [];
         map[m.parentId].push(m);
       });
     Object.values(map).forEach((arr) =>
-      arr.sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''))
+      arr.sort((a, b) => (Date.parse(a.createdAt || '') || 0) - (Date.parse(b.createdAt || '') || 0))
     );
     return map;
-  }, [messages]);
+  }, [dedupedMessages]);
 
   const sortedTopLevel = useMemo(() => {
-    const top = messages.filter((m) => !m.parentId).slice();
+    const top = dedupedMessages.filter((m) => !m.parentId).slice();
     const getCreatedMs = (m: any) => Date.parse(m?.createdAt || '') || 0;
     const getActivityMs = (m: any) => {
       let maxTs = Math.max(getCreatedMs(m), Date.parse(m?.editedAt || '') || 0);
@@ -981,30 +996,27 @@ export const CommunityPage: React.FC = () => {
     };
 
     return top.sort((a, b) => {
-      if (sortMode === 'oldest') {
-        return getCreatedMs(a) - getCreatedMs(b);
-      }
       if (sortMode === 'most_reactions') {
         const diff = countMessageReactions(b) - countMessageReactions(a);
-        return diff !== 0 ? diff : getCreatedMs(b) - getCreatedMs(a);
+        return diff !== 0 ? diff : getCreatedMs(a) - getCreatedMs(b);
       }
       if (sortMode === 'most_replies') {
         const diff = (repliesByParent[b.id]?.length || 0) - (repliesByParent[a.id]?.length || 0);
-        return diff !== 0 ? diff : getCreatedMs(b) - getCreatedMs(a);
+        return diff !== 0 ? diff : getCreatedMs(a) - getCreatedMs(b);
       }
       if (sortMode === 'most_active') {
         const diff = getActivityMs(b) - getActivityMs(a);
-        return diff !== 0 ? diff : getCreatedMs(b) - getCreatedMs(a);
+        return diff !== 0 ? diff : getCreatedMs(a) - getCreatedMs(b);
       }
-      // Default: 'latest' (newest messages first)
-      return getCreatedMs(b) - getCreatedMs(a);
+      // Default: 'oldest' (oldest messages at top, newest messages at bottom)
+      return getCreatedMs(a) - getCreatedMs(b);
     });
-  }, [messages, repliesByParent, sortMode]);
+  }, [dedupedMessages, repliesByParent, sortMode]);
 
   const newestTopLevelMsg = useMemo(() => {
     let newest: any = null;
     let newestMs = -1;
-    for (const m of messages) {
+    for (const m of dedupedMessages) {
       if (m.parentId) continue;
       const ms = Date.parse(m.createdAt || '') || 0;
       if (ms > newestMs) {
@@ -1013,7 +1025,7 @@ export const CommunityPage: React.FC = () => {
       }
     }
     return newest;
-  }, [messages]);
+  }, [dedupedMessages]);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -1033,7 +1045,14 @@ export const CommunityPage: React.FC = () => {
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
       prevNewestIdRef.current = newestId;
-      el.scrollTop = sortMode === 'oldest' ? el.scrollHeight : 0;
+      const pinToEdge = () => {
+        const node = scrollContainerRef.current;
+        if (!node) return;
+        node.scrollTop = sortMode === 'oldest' ? node.scrollHeight : 0;
+      };
+      pinToEdge();
+      window.requestAnimationFrame(pinToEdge);
+      window.setTimeout(pinToEdge, 120);
       isNearLatestEdgeRef.current = true;
       setShowJumpLatest(false);
       return;
@@ -1042,7 +1061,11 @@ export const CommunityPage: React.FC = () => {
     if (newestId && newestId !== prevNewestIdRef.current) {
       const isMine = newestTopLevelMsg?.authorUid === firebaseUser?.uid;
       if (isNearLatestEdgeRef.current || isMine) {
-        el.scrollTo({ top: sortMode === 'oldest' ? el.scrollHeight : 0, behavior: 'smooth' });
+        window.requestAnimationFrame(() => {
+          const node = scrollContainerRef.current;
+          if (!node) return;
+          node.scrollTo({ top: sortMode === 'oldest' ? node.scrollHeight : 0, behavior: 'smooth' });
+        });
         setPendingNewCount(0);
         setShowJumpLatest(false);
       } else {
@@ -1131,7 +1154,7 @@ export const CommunityPage: React.FC = () => {
 
       {/* Modern Scrollable Real-Time Chat Room */}
       <div className="rounded-2xl bg-[#080705] border border-[#f5b726]/40 shadow-[0_14px_40px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col">
-        {/* Chat Stream Subheader + Real 5-Option Sorting Dropdown */}
+        {/* Chat Stream Subheader + Real 4-Option Sorting Dropdown */}
         <div className="px-4 py-2.5 bg-[#120e08] border-b border-stone-800/90 flex items-center justify-between gap-2 text-[11px] text-stone-400">
           <span>
             Showing <strong className="text-[#fde68a] font-mono-tabular">{sortedTopLevel.length}</strong> conversation threads
@@ -1146,7 +1169,7 @@ export const CommunityPage: React.FC = () => {
               aria-label="Sort community messages"
               className="px-2.5 py-1.5 rounded-lg border border-[#f5b726]/35 bg-black/45 hover:border-[#f5b726]/65 text-[#fde68a] hover:text-[#f5b726] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              <span>{COMMUNITY_SORT_OPTIONS.find((opt) => opt.id === sortMode)?.label || 'Latest'}</span>
+              <span>{COMMUNITY_SORT_OPTIONS.find((opt) => opt.id === sortMode)?.label || 'Oldest First'}</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform ${sortDropdownOpen ? 'rotate-180' : ''}`} />
             </button>
 

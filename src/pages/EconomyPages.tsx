@@ -944,21 +944,12 @@ export const WalletPage: React.FC = () => {
     navigate,
     apiFetch,
     iamSetupRequired,
-    demoMode,
   } = useCoinsRise();
   const [ledgerEntries, setLedgerEntries] = useState<any[]>([]);
   const [loadingLedger, setLoadingLedger] = useState(true);
   const [txStatusFilter, setTxStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
 
   useEffect(() => {
-    if (demoMode) {
-      setLoadingLedger(true);
-      apiFetch('/api/user/ledger?limit=100')
-        .then((res) => setLedgerEntries(res?.entries || []))
-        .catch(() => {})
-        .finally(() => setLoadingLedger(false));
-      return;
-    }
     if (!firebaseUser?.uid || iamSetupRequired) {
       setLoadingLedger(false);
       return;
@@ -979,7 +970,7 @@ export const WalletPage: React.FC = () => {
           .catch(() => {})
       )
       .finally(() => setLoadingLedger(false));
-  }, [firebaseUser?.uid, user?.crtBalance, iamSetupRequired, demoMode, apiFetch]);
+  }, [firebaseUser?.uid, user?.crtBalance, iamSetupRequired, apiFetch]);
 
   const breakdown = useMemo(() => {
     const totals = {
@@ -1202,7 +1193,7 @@ export const WalletPage: React.FC = () => {
 };
 
 export const HistoryPage: React.FC = () => {
-  const { firebaseUser, apiFetch, iamSetupRequired, demoMode } = useCoinsRise();
+  const { firebaseUser, apiFetch, iamSetupRequired } = useCoinsRise();
   const [entries, setEntries] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -1213,51 +1204,61 @@ export const HistoryPage: React.FC = () => {
   const PAGE_SIZE = 40;
 
   useEffect(() => {
-    if (demoMode) {
-      setLoading(true);
-      apiFetch(`/api/user/ledger?limit=${PAGE_SIZE}`)
+    if (!firebaseUser?.uid || iamSetupRequired) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const uid = firebaseUser.uid;
+    setLoading(true);
+    setEntries([]);
+    setLastDoc(null);
+    setNextApiCursor(null);
+    setHasMore(false);
+
+    const fetchViaApi = () =>
+      apiFetch(
+        `/api/user/ledger?limit=${PAGE_SIZE}${
+          filter !== 'all' ? `&eventType=${encodeURIComponent(filter)}` : ''
+        }`
+      )
         .then((res) => {
+          if (cancelled) return;
           setEntries(res?.entries || []);
           setLastDoc(null);
           setNextApiCursor(res?.nextCursor || null);
           setHasMore(Boolean(res?.hasMore));
         })
-        .catch(() => {})
-        .finally(() => setLoading(false));
-      return;
-    }
-    if (!firebaseUser?.uid || iamSetupRequired) {
-      setLoading(false);
-      return;
-    }
-    const uid = firebaseUser.uid;
-    setLoading(true);
-    getDocs(
-      query(
-        collection(db, `users/${uid}/ledger`),
-        where('userId', '==', uid),
-        orderBy('timestamp', 'desc'),
-        limit(PAGE_SIZE)
-      )
-    )
-      .then((snap) => {
-        setEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setLastDoc(snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null);
-        setNextApiCursor(null);
-        setHasMore(snap.docs.length === PAGE_SIZE);
-      })
-      .catch(() =>
-        apiFetch(`/api/user/ledger?limit=${PAGE_SIZE}`)
-          .then((res) => {
-            setEntries(res?.entries || []);
-            setLastDoc(null);
-            setNextApiCursor(res?.nextCursor || null);
-            setHasMore(Boolean(res?.hasMore));
-          })
-          .catch(() => {})
-      )
-      .finally(() => setLoading(false));
-  }, [firebaseUser?.uid, iamSetupRequired, demoMode, apiFetch]);
+        .catch(() => {});
+
+    const request =
+      filter === 'all'
+        ? getDocs(
+            query(
+              collection(db, `users/${uid}/ledger`),
+              where('userId', '==', uid),
+              orderBy('timestamp', 'desc'),
+              limit(PAGE_SIZE)
+            )
+          )
+            .then((snap) => {
+              if (cancelled) return;
+              setEntries(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+              setLastDoc(snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null);
+              setNextApiCursor(null);
+              setHasMore(snap.docs.length === PAGE_SIZE);
+            })
+            .catch(fetchViaApi)
+        : fetchViaApi();
+
+    Promise.resolve(request).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid, iamSetupRequired, apiFetch, filter]);
 
   const loadOlderEntries = async () => {
     if (!firebaseUser?.uid || loadingMore || iamSetupRequired) return;
@@ -1265,7 +1266,7 @@ export const HistoryPage: React.FC = () => {
     setLoadingMore(true);
     const uid = firebaseUser.uid;
     try {
-      if (lastDoc) {
+      if (lastDoc && filter === 'all') {
         const snap = await getDocs(
           query(
             collection(db, `users/${uid}/ledger`),
@@ -1276,16 +1277,28 @@ export const HistoryPage: React.FC = () => {
           )
         );
         if (snap.docs.length > 0) {
-          setEntries((prev) => [...prev, ...snap.docs.map((d) => ({ id: d.id, ...d.data() }))]);
+          setEntries((prev) => {
+            const seen = new Set(prev.map((e) => e.id));
+            const extra = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() }))
+              .filter((e) => !seen.has(e.id));
+            return [...prev, ...extra];
+          });
           setLastDoc(snap.docs[snap.docs.length - 1]);
         }
         setHasMore(snap.docs.length === PAGE_SIZE);
       } else if (nextApiCursor) {
         const res = await apiFetch(
-          `/api/user/ledger?limit=${PAGE_SIZE}&before=${encodeURIComponent(nextApiCursor)}`
+          `/api/user/ledger?limit=${PAGE_SIZE}&before=${encodeURIComponent(nextApiCursor)}${
+            filter !== 'all' ? `&eventType=${encodeURIComponent(filter)}` : ''
+          }`
         );
         if (Array.isArray(res?.entries) && res.entries.length > 0) {
-          setEntries((prev) => [...prev, ...res.entries]);
+          setEntries((prev) => {
+            const seen = new Set(prev.map((e) => e.id));
+            const extra = res.entries.filter((e: any) => !seen.has(e.id));
+            return [...prev, ...extra];
+          });
         }
         setNextApiCursor(res?.nextCursor || null);
         setHasMore(Boolean(res?.hasMore));
@@ -1298,16 +1311,21 @@ export const HistoryPage: React.FC = () => {
   };
 
   const filtered = useMemo(() => {
-    if (filter === 'all') return entries;
+    const byId = new Map<string, any>();
+    for (const e of entries) {
+      if (e && e.id) byId.set(e.id, e);
+    }
+    const unique = Array.from(byId.values());
+    if (filter === 'all') return unique;
     if (filter === 'redemption') {
-      return entries.filter(
+      return unique.filter(
         (e) => e.eventType === 'redemption_debit' || e.eventType === 'redemption_request'
       );
     }
     if (filter === 'adjustment') {
-      return entries.filter((e) => e.eventType === 'correction' || e.eventType === 'reversal');
+      return unique.filter((e) => e.eventType === 'correction' || e.eventType === 'reversal');
     }
-    return entries.filter((e) => e.eventType === filter);
+    return unique.filter((e) => e.eventType === filter);
   }, [entries, filter]);
 
   return (
@@ -1331,7 +1349,7 @@ export const HistoryPage: React.FC = () => {
               Auditable CRT History
             </h1>
             <span className="text-xs text-stone-300 font-mono-tabular">
-              Showing {entries.length} backend-verified {entries.length === 1 ? 'entry' : 'entries'}
+              Showing {filtered.length} backend-verified {filtered.length === 1 ? 'entry' : 'entries'}
             </span>
           </div>
 
