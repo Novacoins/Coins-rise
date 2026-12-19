@@ -5,9 +5,14 @@ import { initializeApp, getApps, getApp, cert, ServiceAccount } from 'firebase-a
 import { getAuth, DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
+import { GoogleGenAI } from '@google/genai';
 import {
   ACHIEVEMENTS_CATALOG,
   addCrtExact,
+  BRAIN_CHALLENGE_BASE_CRT,
+  BRAIN_CHALLENGE_MAX_CRT,
+  BRAIN_CHALLENGE_PER_CORRECT_CRT,
+  BRAIN_CHALLENGE_QUESTION_COUNT,
   buildMiningProgression,
   CANDLETAP_DAILY_ROUND_LIMIT,
   CANDLETAP_OBSERVE_MS,
@@ -27,6 +32,7 @@ import {
   getCountryByCode,
   getDailyRewardForDay,
   getMarketChallengeDef,
+  getMsUntilNextAfricaLagosMidnight,
   getVerificationBadgeForCount,
   getYesterdayAfricaLagosDateKey,
   isValidAvatarId,
@@ -139,6 +145,31 @@ let marketCache: CachedMarket | null = null;
 const coinbaseCandlesCache = new Map<string, { fetchedAt: number; candles: CandleBar[] }>();
 const coinbaseSpotCache = new Map<string, { fetchedAt: number; price: number }>();
 const coingeckoOhlcCache = new Map<string, { fetchedAt: number; candles: CandleBar[] }>();
+const inFlightBrainChallenge = new Map<string, Promise<any>>();
+
+function resolveBrainChallengeProvider(): {
+  mode: 'external_api' | 'gemini' | 'unconfigured';
+  externalUrl: string;
+  externalKey: string;
+  geminiKey: string;
+} {
+  const externalKey =
+    process.env.DAILY_BRAIN_CHALLENGE_API_KEY?.trim() ||
+    process.env.BRAIN_CHALLENGE_API_KEY?.trim() ||
+    process.env.TRIVIA_API_KEY?.trim() ||
+    process.env.QUIZ_API_KEY?.trim() ||
+    '';
+  const externalUrl = process.env.DAILY_BRAIN_CHALLENGE_API_URL?.trim() || '';
+  const geminiKey = process.env.GEMINI_API_KEY?.trim() || '';
+
+  if (externalKey && externalUrl) {
+    return { mode: 'external_api', externalUrl, externalKey, geminiKey };
+  }
+  if (geminiKey) {
+    return { mode: 'gemini', externalUrl: '', externalKey, geminiKey };
+  }
+  return { mode: 'unconfigured', externalUrl: '', externalKey: '', geminiKey: '' };
+}
 
 function resolveCandleTapPair(coinIdRaw?: unknown): CandleTapPairConfig {
   const clean = typeof coinIdRaw === 'string' ? coinIdRaw.trim().toLowerCase() : '';
@@ -251,7 +282,9 @@ function buildIntegrationStatus() {
   const appUrl = process.env.APP_URL?.trim() || '';
   const resolved = resolvePublicReferralBaseUrl(appUrl, configuredPublicUrl);
   return {
-    coingeckoConfigured: Boolean(process.env.COINGECKO_API_KEY?.trim()),
+    coingeckoConfigured: true,
+    coingeckoApiKeyConfigured: Boolean(process.env.COINGECKO_API_KEY?.trim()),
+    dailyBrainChallengeConfigured: resolveBrainChallengeProvider().mode !== 'unconfigured',
     openaiModerationConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
     paymentConfigured: Boolean(
       process.env.PAYMENT_PROVIDER_KEY?.trim() && process.env.PAYMENT_WEBHOOK_SECRET?.trim()
@@ -1183,7 +1216,7 @@ export function createApiApp(): Express {
     if (idempotencySeen.has(idemKey)) {
       return res.status(409).json({ error: 'DUPLICATE_REQUEST', message: 'Duplicate tap request ignored.' });
     }
-    if (!checkRateLimit(`tap:${uid}`, 35, 60_000)) {
+    if (!checkRateLimit(`tap:${uid}`, 95, 60_000)) {
       return res.status(429).json({ error: 'RATE_LIMITED', message: 'Tap rate limit reached. Slow down briefly.' });
     }
 
@@ -1516,9 +1549,6 @@ export function createApiApp(): Express {
     }
 
     const apiKey = process.env.COINGECKO_API_KEY?.trim();
-    if (!apiKey) {
-      return { price: null, change24h: null, updatedAt: new Date(nowMs).toISOString() };
-    }
 
     try {
       const ids = MARKET_ASSET_IDS.join(',');
@@ -1528,11 +1558,14 @@ export function createApiApp(): Express {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       let resp = await fetch(url, {
-        headers: { accept: 'application/json', 'x-cg-demo-api-key': apiKey },
+        headers: {
+          accept: 'application/json',
+          ...(apiKey ? { 'x-cg-demo-api-key': apiKey } : {}),
+        },
         signal: controller.signal,
       }).finally(() => clearTimeout(timer));
 
-      if (!resp.ok && (resp.status === 401 || resp.status === 403 || resp.status === 400)) {
+      if (apiKey && !resp.ok && (resp.status === 401 || resp.status === 403 || resp.status === 400)) {
         const proUrl = `https://pro-api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
           ids
         )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
@@ -2794,85 +2827,18 @@ export function createApiApp(): Express {
       let dataSource = def.dataNotice;
       let marketUpdatedAt = nowIso;
 
-      if (def.id === 'market_pulse') {
-        const built = buildMarketPulseRoundData();
-        lockedWinner = built.lockedWinner;
-        payload = built.payload;
-        summaryText = built.summaryText;
-      } else if (def.id === 'candle_momentum') {
-        const built = buildCandleMomentumRoundData();
-        lockedWinner = built.lockedWinner;
-        payload = built.payload;
-        revealMetrics = built.revealMetrics;
-        summaryText = built.summaryText;
-      } else if (def.id === 'three_colour_race') {
+      if (def.id === 'three_colour_race') {
         const built = buildThreeColourRaceRoundData();
         lockedWinner = built.lockedWinner;
         payload = built.payload;
         revealMetrics = built.revealMetrics;
         summaryText = built.summaryText;
-      } else if (def.id === 'market_wave') {
+      } else {
         const built = buildMarketWaveRoundData();
         lockedWinner = built.lockedWinner;
         payload = built.payload;
         revealMetrics = built.revealMetrics;
         summaryText = built.summaryText;
-      } else if (def.id === 'crypto_surge' || def.id === 'multi_crypto_race') {
-        const allCoins = await fetchLiveChallengesMarket(false);
-        const selectedCoins =
-          def.id === 'multi_crypto_race'
-            ? allCoins.slice(0, 6)
-            : allCoins.slice(0, 7);
-        if (selectedCoins.length < 4) {
-          throw new Error('MARKET_DATA_UNAVAILABLE');
-        }
-
-        // Strict top gainer by verified 1h percentage movement (deterministic tie-break by 24h)
-        const ranked = [...selectedCoins].sort((a, b) => {
-          if (Math.abs(b.change1h - a.change1h) > 0.0001) return b.change1h - a.change1h;
-          return b.change24h - a.change24h;
-        });
-        const leader = ranked[0];
-        lockedWinner = leader.symbol.toUpperCase();
-        marketUpdatedAt = selectedCoins[0].updatedAt;
-        dataSource = selectedCoins[0].dataSource;
-
-        // Public payload intentionally gives real spot prices, 24h directional context & normalized sparklines
-        // without pre-sorting or exposing exact 1h % rankings prior to user selection.
-        payload = {
-          windowLabel: `60m Observation Window ending ${new Date(nowMs).toISOString().slice(11, 19)} UTC`,
-          coins: selectedCoins.map((c) => {
-            const first = c.sparkline[0] || c.price;
-            const normalizedCurve = c.sparkline.map((pt) =>
-              first > 0 ? Math.round(((pt - first) / first) * 10_000) / 100 : 0
-            );
-            return {
-              id: c.id,
-              symbol: c.symbol,
-              name: c.name,
-              pairLabel: c.pairLabel,
-              priceDecimals: c.priceDecimals,
-              price: c.price,
-              change24h: c.change24h,
-              sparkline: c.sparkline,
-              normalizedCurve,
-              updatedAt: c.updatedAt,
-            };
-          }),
-        };
-
-        revealMetrics = {
-          windowLabel: payload.windowLabel,
-          rankings: ranked.map((c) => ({
-            symbol: c.symbol,
-            name: c.name,
-            price: c.price,
-            priceDecimals: c.priceDecimals,
-            change1h: c.change1h,
-            change24h: c.change24h,
-          })),
-        };
-        summaryText = `${leader.symbol} led (${leader.change1h >= 0 ? '+' : ''}${leader.change1h.toFixed(2)}% 1h)`;
       }
 
       const roundId = `mc_${def.id}_${nowMs.toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
@@ -2934,28 +2900,14 @@ export function createApiApp(): Express {
       return res.status(400).json({ error: 'BAD_REQUEST', message: 'Invalid round ID.' });
     }
 
-    const isLiveCrypto = def.id === 'crypto_surge' || def.id === 'multi_crypto_race';
-    let normalizedSelection = '';
-    if (isLiveCrypto) {
-      const upper = rawSelection.toUpperCase().replace(/[^A-Z]/g, '');
-      const validSymbols = CHALLENGE_CRYPTO_PAIRS.map((p) => p.symbol);
-      if (!validSymbols.includes(upper as any)) {
-        return res.status(400).json({
-          error: 'BAD_REQUEST',
-          message: 'Selection must be a valid supported cryptocurrency symbol.',
-        });
-      }
-      normalizedSelection = upper;
-    } else {
-      const lower = rawSelection.toLowerCase();
-      if (lower !== 'green' && lower !== 'red' && lower !== 'gold') {
-        return res.status(400).json({
-          error: 'BAD_REQUEST',
-          message: 'Selection must be green, red, or gold.',
-        });
-      }
-      normalizedSelection = lower;
+    const lower = rawSelection.toLowerCase();
+    if (lower !== 'green' && lower !== 'red' && lower !== 'gold') {
+      return res.status(400).json({
+        error: 'BAD_REQUEST',
+        message: 'Selection must be green, red, or gold.',
+      });
     }
+    const normalizedSelection = lower;
 
     if (!checkRateLimit(`mc_resolve:${uid}`, 120, 60_000)) {
       return res.status(429).json({
@@ -4064,24 +4016,17 @@ export function createApiApp(): Express {
     }
   });
 
-  // 12. CoinGecko Crypto Market Proxy
-  app.get('/api/market/assets', async (_req: Request, res: Response) => {
+  // 12. CoinGecko Crypto Market Proxy (uses COINGECKO_API_KEY if configured, or CoinGecko public REST API)
+  app.get('/api/market/assets', async (req: Request, res: Response) => {
     const apiKey = process.env.COINGECKO_API_KEY?.trim();
-    if (!apiKey) {
-      return res.json({
-        configured: false,
-        setupRequired: true,
-        message:
-          'CoinGecko Crypto API requires the COINGECKO_API_KEY server secret. Add COINGECKO_API_KEY in AI Studio Secrets to enable live BTC, ETH, and top-asset price cards.',
-        assets: [],
-      });
-    }
+    const forceRefresh = req.query?.refresh === '1' || req.query?.refresh === 'true';
 
-    if (marketCache && Date.now() - marketCache.fetchedAt < 60_000) {
+    if (!forceRefresh && marketCache && Date.now() - marketCache.fetchedAt < 60_000) {
       return res.json({
         configured: true,
         setupRequired: false,
         cached: true,
+        sourceMode: apiKey ? 'api_key' : 'public_api',
         updatedAt: new Date(marketCache.fetchedAt).toISOString(),
         assets: marketCache.assets,
       });
@@ -4093,14 +4038,17 @@ export function createApiApp(): Express {
         ids
       )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
 
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
       let resp = await fetch(url, {
         headers: {
           accept: 'application/json',
-          'x-cg-demo-api-key': apiKey,
+          ...(apiKey ? { 'x-cg-demo-api-key': apiKey } : {}),
         },
-      });
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
 
-      if (resp.status === 401 || resp.status === 403 || resp.status === 400) {
+      if (apiKey && (resp.status === 401 || resp.status === 403 || resp.status === 400)) {
         const proUrl = `https://pro-api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(
           ids
         )}&order=market_cap_desc&per_page=10&page=1&sparkline=true&price_change_percentage=24h`;
@@ -4112,7 +4060,7 @@ export function createApiApp(): Express {
         });
       }
 
-      if (!resp.ok) {
+      if (apiKey && !resp.ok) {
         resp = await fetch(url, {
           headers: { accept: 'application/json' },
         });
@@ -4125,15 +4073,19 @@ export function createApiApp(): Express {
             setupRequired: false,
             cached: true,
             stale: true,
+            sourceMode: apiKey ? 'api_key' : 'public_api',
             updatedAt: new Date(marketCache.fetchedAt).toISOString(),
             assets: marketCache.assets,
           });
         }
         return res.status(502).json({
-          configured: true,
+          configured: Boolean(apiKey),
           setupRequired: false,
           error: 'COINGECKO_UPSTREAM_ERROR',
-          message: `CoinGecko API returned HTTP ${resp.status}. Check your API plan or rate limits.`,
+          message:
+            resp.status === 429
+              ? 'CoinGecko public API rate limit temporarily reached. Please wait a moment and click Refresh Prices.'
+              : `CoinGecko API returned HTTP ${resp.status}. Please retry shortly.`,
           assets: [],
         });
       }
@@ -5285,6 +5237,549 @@ export function createApiApp(): Express {
       });
       return res.json({ ok: true, ticketId, status: 'replied', adminReply: replyText, repliedAt: nowIso });
     } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  // 17. Daily Brain Challenge (Server-Side Gemini Interactions API / Configured Secret + Atomic Reward Verification)
+  interface StoredBrainQuestion {
+    id: string;
+    topic: string;
+    difficulty: 'easy' | 'medium' | 'hard';
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
+    timeLimitSeconds: number;
+  }
+
+  interface StoredBrainChallengeDeck {
+    dateKey: string;
+    title: string;
+    theme: string;
+    apiSource: 'gemini' | 'external_api';
+    questions: StoredBrainQuestion[];
+    createdAt: string;
+  }
+
+  function validateBrainChallengeDeck(raw: any, dateKey: string, apiSource: 'gemini' | 'external_api'): StoredBrainChallengeDeck {
+    const title = sanitizeText(raw?.title, 90) || `Coins Rise Brain Challenge (${dateKey})`;
+    const theme = sanitizeText(raw?.theme, 120) || 'Crypto Literacy, Market Logic & Financial Reasoning';
+    const rawQuestions = Array.isArray(raw?.questions) ? raw.questions : [];
+    if (rawQuestions.length < BRAIN_CHALLENGE_QUESTION_COUNT) {
+      throw new Error('BRAIN_DECK_INCOMPLETE');
+    }
+
+    const questions: StoredBrainQuestion[] = rawQuestions.slice(0, BRAIN_CHALLENGE_QUESTION_COUNT).map((q: any, idx: number) => {
+      const prompt = sanitizeText(q?.prompt, 320);
+      const options = (Array.isArray(q?.options) ? q.options : [])
+        .slice(0, 4)
+        .map((o: unknown) => sanitizeText(o, 140))
+        .filter((o: string) => o.length > 0);
+      const correctIndex = Number(q?.correctIndex);
+      const explanation = sanitizeText(q?.explanation, 360) || 'Verified by Coins Rise Daily Brain Challenge.';
+      const topic = sanitizeText(q?.topic, 48) || 'Market Logic';
+      const rawDiff = String(q?.difficulty || '').toLowerCase();
+      const difficulty: 'easy' | 'medium' | 'hard' =
+        rawDiff === 'easy' || rawDiff === 'hard' ? rawDiff : 'medium';
+      const rawTime = Number(q?.timeLimitSeconds);
+      const timeLimitSeconds =
+        Number.isFinite(rawTime) && rawTime >= 15 && rawTime <= 45 ? Math.round(rawTime) : 25;
+
+      if (
+        prompt.length < 12 ||
+        options.length !== 4 ||
+        !Number.isInteger(correctIndex) ||
+        correctIndex < 0 ||
+        correctIndex > 3
+      ) {
+        throw new Error(`BRAIN_QUESTION_INVALID_${idx}`);
+      }
+
+      return {
+        id: `q_${dateKey}_${idx + 1}`,
+        topic,
+        difficulty,
+        prompt,
+        options,
+        correctIndex,
+        explanation,
+        timeLimitSeconds,
+      };
+    });
+
+    return {
+      dateKey,
+      title,
+      theme,
+      apiSource,
+      questions,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  async function generateDailyBrainChallengeDeck(dateKey: string): Promise<StoredBrainChallengeDeck> {
+    const provider = resolveBrainChallengeProvider();
+    if (provider.mode === 'unconfigured') {
+      throw new Error('BRAIN_CHALLENGE_NOT_CONFIGURED');
+    }
+
+    if (provider.mode === 'external_api') {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      const resp = await fetch(`${provider.externalUrl}${provider.externalUrl.includes('?') ? '&' : '?'}date=${encodeURIComponent(dateKey)}`, {
+        headers: {
+          accept: 'application/json',
+          Authorization: `Bearer ${provider.externalKey}`,
+          'x-api-key': provider.externalKey,
+        },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+      if (!resp.ok) {
+        throw new Error(`EXTERNAL_BRAIN_API_HTTP_${resp.status}`);
+      }
+      const externalJson = await resp.json();
+      return validateBrainChallengeDeck(externalJson, dateKey, 'external_api');
+    }
+
+    // Read recent 3 decks so questions stay fresh across consecutive days
+    const recentPrompts: string[] = [];
+    try {
+      const recentSnap = await adminDb
+        .collection('dailyBrainChallenges')
+        .orderBy('createdAt', 'desc')
+        .limit(3)
+        .get();
+      recentSnap.docs.forEach((docSnap) => {
+        const qs = docSnap.data()?.questions;
+        if (Array.isArray(qs)) {
+          qs.slice(0, 5).forEach((q: any) => {
+            if (typeof q?.prompt === 'string') recentPrompts.push(q.prompt.slice(0, 80));
+          });
+        }
+      });
+    } catch {
+      // Non-fatal if collection does not exist yet
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey: provider.geminiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const avoidClause =
+      recentPrompts.length > 0
+        ? `Avoid repeating any of these recent questions: ${recentPrompts.join(' | ')}.`
+        : '';
+
+    const deckSchema = {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        theme: { type: 'string' },
+        questions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              topic: { type: 'string' },
+              difficulty: { type: 'string', enum: ['easy', 'medium', 'hard'] },
+              prompt: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' } },
+              correctIndex: { type: 'integer' },
+              explanation: { type: 'string' },
+              timeLimitSeconds: { type: 'integer' },
+            },
+            required: ['topic', 'difficulty', 'prompt', 'options', 'correctIndex', 'explanation', 'timeLimitSeconds'],
+          },
+        },
+      },
+      required: ['title', 'theme', 'questions'],
+    };
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction:
+        'You create accurate, educational daily financial, crypto, blockchain literacy, risk-management, and quantitative reasoning multiple-choice challenges. Never invent fake live asset prices as current fact, never promise guaranteed investment returns, and ensure each question has strictly 4 distinct answer choices with one unambiguously correct option (correctIndex 0-3) and a crisp explanation.',
+      input: `Generate today's 5-question Coins Rise Daily Brain Challenge for date ${dateKey}. Mix 2 easy, 2 medium, and 1 hard question across: candlestick chart reading, blockchain security & self-custody, crypto market terminology, compounding/percentage math, and risk awareness. Keep prompts concise and clear on mobile screens. Each question must have exactly 4 options and timeLimitSeconds between 20 and 30. ${avoidClause}`,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: deckSchema,
+      },
+      generation_config: {
+        thinking_level: 'low',
+      },
+      store: false,
+    });
+
+    const rawText = (interaction.output_text || '').trim();
+    if (!rawText) {
+      throw new Error('EMPTY_GEMINI_BRAIN_RESPONSE');
+    }
+
+    const parsed = JSON.parse(rawText);
+    return validateBrainChallengeDeck(parsed, dateKey, 'gemini');
+  }
+
+  async function getOrCreateDailyBrainChallengeDeck(dateKey: string): Promise<StoredBrainChallengeDeck> {
+    const deckRef = adminDb.doc(`dailyBrainChallenges/${dateKey}`);
+    const existingSnap = await deckRef.get();
+    if (existingSnap.exists) {
+      const existingData = existingSnap.data() as StoredBrainChallengeDeck;
+      if (Array.isArray(existingData?.questions) && existingData.questions.length === BRAIN_CHALLENGE_QUESTION_COUNT) {
+        return existingData;
+      }
+    }
+
+    const pending = inFlightBrainChallenge.get(dateKey);
+    if (pending) {
+      return pending;
+    }
+
+    const promise = (async () => {
+      try {
+        const deck = await generateDailyBrainChallengeDeck(dateKey);
+        await deckRef.set(deck);
+        return deck;
+      } finally {
+        inFlightBrainChallenge.delete(dateKey);
+      }
+    })();
+
+    inFlightBrainChallenge.set(dateKey, promise);
+    return promise;
+  }
+
+  app.get('/api/brain-challenge/today', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`brain_get:${uid}`, 30, 60_000)) {
+      return res.status(429).json({ error: 'RATE_LIMITED', message: 'Too many requests. Please wait briefly.' });
+    }
+
+    const now = new Date();
+    const todayKey = getAfricaLagosDateKey(now);
+    const nextResetMs = getMsUntilNextAfricaLagosMidnight(now);
+
+    try {
+      const [deck, todayClaimSnap, historySnap] = await Promise.all([
+        getOrCreateDailyBrainChallengeDeck(todayKey),
+        adminDb.doc(`users/${uid}/brainChallenges/${todayKey}`).get(),
+        adminDb
+          .collection(`users/${uid}/brainChallenges`)
+          .orderBy('completedAt', 'desc')
+          .limit(14)
+          .get(),
+      ]);
+
+      const completedToday = todayClaimSnap.exists;
+      const todayResult = completedToday ? (todayClaimSnap.data() as any) : null;
+      const history = historySnap.docs.map((d) => {
+        const row = d.data() as any;
+        return {
+          dateKey: row.dateKey || d.id,
+          title: row.title || 'Daily Brain Challenge',
+          theme: row.theme || '',
+          score: Number(row.score || 0),
+          totalQuestions: Number(row.totalQuestions || BRAIN_CHALLENGE_QUESTION_COUNT),
+          accuracyPct: Number(row.accuracyPct || 0),
+          awardedCrt: Number(row.awardedCrt || 0),
+          completedAt: row.completedAt || '',
+          apiSource: row.apiSource || 'gemini',
+          ...(row.dateKey === todayKey && Array.isArray(row.gradedAnswers)
+            ? { gradedAnswers: row.gradedAnswers }
+            : {}),
+        };
+      });
+
+      const bestScore = history.reduce((max, item) => Math.max(max, item.score), 0);
+      const totalCrtEarned = history.reduce((sum, item) => addCrtExact(sum, item.awardedCrt), 0);
+      const userSnap = await adminDb.doc(`users/${uid}`).get();
+      const uData = userSnap.exists ? userSnap.data() : undefined;
+
+      // IMPORTANT: Do NOT include correctIndex or explanation while uncompleted!
+      const publicQuestions = deck.questions.map((q) => ({
+        id: q.id,
+        topic: q.topic,
+        difficulty: q.difficulty,
+        prompt: q.prompt,
+        options: q.options,
+        timeLimitSeconds: q.timeLimitSeconds,
+      }));
+
+      return res.json({
+        dateKey: todayKey,
+        timezone: DAILY_RESET_TIMEZONE,
+        nextResetMs,
+        apiSource: deck.apiSource,
+        title: deck.title,
+        theme: deck.theme,
+        questionCount: deck.questions.length,
+        baseRewardCrt: BRAIN_CHALLENGE_BASE_CRT,
+        perCorrectCrt: BRAIN_CHALLENGE_PER_CORRECT_CRT,
+        maxRewardCrt: BRAIN_CHALLENGE_MAX_CRT,
+        completedToday,
+        questions: completedToday ? [] : publicQuestions,
+        todayResult: todayResult
+          ? {
+              dateKey: todayResult.dateKey || todayKey,
+              title: todayResult.title || deck.title,
+              theme: todayResult.theme || deck.theme,
+              score: Number(todayResult.score || 0),
+              totalQuestions: Number(todayResult.totalQuestions || BRAIN_CHALLENGE_QUESTION_COUNT),
+              accuracyPct: Number(todayResult.accuracyPct || 0),
+              awardedCrt: Number(todayResult.awardedCrt || 0),
+              completedAt: todayResult.completedAt || '',
+              apiSource: todayResult.apiSource || deck.apiSource,
+              gradedAnswers: Array.isArray(todayResult.gradedAnswers) ? todayResult.gradedAnswers : [],
+            }
+          : null,
+        history,
+        stats: {
+          totalCompleted: Math.max(Number(uData?.dailyBrainTotalCompleted || 0), history.length),
+          bestScore,
+          totalCrtEarned: Math.max(Number(uData?.dailyBrainTotalCrt || 0), totalCrtEarned),
+          currentStreak: Number(uData?.dailyBrainStreak || 0),
+        },
+        serverTime: now.toISOString(),
+      });
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'BRAIN_CHALLENGE_NOT_CONFIGURED') {
+        return res.status(503).json({
+          error: 'BRAIN_CHALLENGE_NOT_CONFIGURED',
+          setupRequired: true,
+          message:
+            'Daily Brain Challenge API secret is not configured on the server yet. Add your API key in Google AI Studio Secrets.',
+        });
+      }
+      if (
+        msg.includes('BRAIN_') ||
+        msg.includes('GEMINI') ||
+        msg.includes('EXTERNAL_BRAIN_API') ||
+        msg.includes('SyntaxError') ||
+        msg.includes('fetch')
+      ) {
+        console.error('Daily Brain Challenge API error:', msg);
+        return res.status(503).json({
+          error: 'BRAIN_CHALLENGE_UNAVAILABLE',
+          message:
+            'Could not retrieve today’s verified Daily Brain Challenge from the API right now. Please try again in a moment.',
+        });
+      }
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/brain-challenge/submit', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    if (!checkRateLimit(`brain_submit:${uid}`, 10, 60_000)) {
+      return res.status(429).json({
+        error: 'RATE_LIMITED',
+        message: 'Too many submissions. Please wait briefly.',
+      });
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayKey = getAfricaLagosDateKey(now);
+    const yesterdayKey = getYesterdayAfricaLagosDateKey(now);
+    const requestedDateKey = sanitizeText(req.body?.dateKey, 20) || todayKey;
+
+    if (requestedDateKey !== todayKey) {
+      return res.status(409).json({
+        error: 'CHALLENGE_DAY_ROLLED_OVER',
+        message: `Today's Daily Brain Challenge is now active for ${todayKey} (${DAILY_RESET_TIMEZONE}). Reloading today's challenge.`,
+      });
+    }
+
+    const rawAnswers = Array.isArray(req.body?.answers) ? req.body.answers : [];
+    if (rawAnswers.length === 0) {
+      return res.status(400).json({
+        error: 'INVALID_SUBMISSION',
+        message: 'Please answer at least one question before submitting.',
+      });
+    }
+
+    try {
+      const deckSnap = await adminDb.doc(`dailyBrainChallenges/${todayKey}`).get();
+      if (!deckSnap.exists) {
+        return res.status(404).json({
+          error: 'DECK_NOT_FOUND',
+          message: 'Today’s challenge deck was not initialized. Please reload the challenge.',
+        });
+      }
+      const deck = deckSnap.data() as StoredBrainChallengeDeck;
+      if (!Array.isArray(deck?.questions) || deck.questions.length === 0) {
+        return res.status(503).json({
+          error: 'BRAIN_CHALLENGE_UNAVAILABLE',
+          message: 'Challenge questions could not be verified.',
+        });
+      }
+
+      const answerMap = new Map<string, number>();
+      for (const item of rawAnswers) {
+        const qId = sanitizeText(item?.questionId, 64);
+        const sel = Number(item?.selectedIndex);
+        if (qId) {
+          answerMap.set(qId, Number.isInteger(sel) && sel >= 0 && sel <= 3 ? sel : -1);
+        }
+      }
+
+      let score = 0;
+      const gradedAnswers = deck.questions.map((q) => {
+        const selectedIndex = answerMap.has(q.id) ? answerMap.get(q.id)! : -1;
+        const isCorrect = selectedIndex === q.correctIndex;
+        if (isCorrect) score += 1;
+        return {
+          questionId: q.id,
+          prompt: q.prompt,
+          options: q.options,
+          selectedIndex,
+          correctIndex: q.correctIndex,
+          isCorrect,
+          explanation: q.explanation,
+          topic: q.topic,
+        };
+      });
+
+      const totalQuestions = deck.questions.length;
+      const accuracyPct = Math.round((score / Math.max(1, totalQuestions)) * 100);
+      const awardedCrt = BRAIN_CHALLENGE_BASE_CRT + score * BRAIN_CHALLENGE_PER_CORRECT_CRT;
+
+      const achSnap = await adminDb.collection(`users/${uid}/achievements`).get();
+      const existingUnlockedIds = new Set(achSnap.docs.filter((d) => d.data().unlocked).map((d) => d.id));
+
+      const result = await adminDb.runTransaction(async (tx) => {
+        const userRef = adminDb.doc(`users/${uid}`);
+        const claimRef = adminDb.doc(`users/${uid}/brainChallenges/${todayKey}`);
+        const ledgerRef = adminDb.doc(`users/${uid}/ledger/brain_${todayKey}`);
+
+        const [userSnap, claimSnap, ledgerSnap] = await Promise.all([
+          tx.get(userRef),
+          tx.get(claimRef),
+          tx.get(ledgerRef),
+        ]);
+
+        if (!userSnap.exists) throw new Error('PROFILE_NOT_FOUND');
+        if (claimSnap.exists || ledgerSnap.exists) throw new Error('ALREADY_COMPLETED');
+
+        const data = userSnap.data()!;
+        const prevBalance = Number(data.crtBalance || 0);
+        const nextBalance = addCrtExact(prevBalance, awardedCrt);
+        const nextStreak =
+          data.dailyBrainLastDate === yesterdayKey ? Number(data.dailyBrainStreak || 0) + 1 : 1;
+        const nextTotalCompleted = Number(data.dailyBrainTotalCompleted || 0) + 1;
+        const nextTotalBrainCrt = addCrtExact(Number(data.dailyBrainTotalCrt || 0), awardedCrt);
+
+        const preparedRef = data.invitedBy
+          ? await readReferralCommissionStateTx(tx, {
+              referredUid: uid,
+              inviterUid: data.invitedBy,
+              eligibleAmount: awardedCrt,
+              sourceEventId: `brain_${todayKey}`,
+              qualifiesReferral: true,
+              description: `5% commission from referred miner Daily Brain Challenge (${score}/${totalQuestions})`,
+            })
+          : null;
+
+        const achMeta = await evaluateAchievementsTx(
+          tx,
+          uid,
+          {
+            miningActions: data.miningActions || 1,
+            tapCount: data.tapCount || 0,
+            dailyStreak: data.dailyStreak || 0,
+            distinctVisitDays: data.distinctVisitDays || 1,
+            successfulReferrals: data.successfulReferrals || 0,
+            approvedCommunityMessages: data.approvedCommunityMessages || 0,
+            tier: (data.tier as MiningTier) || 'plus2',
+            crtBalance: nextBalance,
+          },
+          existingUnlockedIds,
+          nowIso
+        );
+
+        const summaryRecord = {
+          userId: uid,
+          dateKey: todayKey,
+          title: deck.title,
+          theme: deck.theme,
+          score,
+          totalQuestions,
+          accuracyPct,
+          awardedCrt,
+          apiSource: deck.apiSource,
+          gradedAnswers,
+          completedAt: nowIso,
+        };
+
+        tx.set(claimRef, summaryRecord);
+
+        tx.update(userRef, {
+          crtBalance: nextBalance,
+          dailyBrainStreak: nextStreak,
+          dailyBrainLastDate: todayKey,
+          dailyBrainTotalCompleted: nextTotalCompleted,
+          dailyBrainTotalCrt: nextTotalBrainCrt,
+          completedAchievementsCount: achMeta.unlockedCount,
+          verificationBadgeTier: achMeta.verificationBadgeTier,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        tx.set(ledgerRef, {
+          transactionId: ledgerRef.id,
+          userId: uid,
+          eventType: 'brain_challenge_reward',
+          amount: awardedCrt,
+          timestamp: nowIso,
+          sourceId: `brain_${todayKey}`,
+          status: 'approved',
+          description: `Daily Brain Challenge (${score}/${totalQuestions} correct · +${awardedCrt} CRT)`,
+          previousBalance: prevBalance,
+          newBalance: nextBalance,
+          balanceAfter: nextBalance,
+        });
+
+        writeReferralCommissionTx(tx, preparedRef, nowIso);
+
+        return {
+          completed: true,
+          dateKey: todayKey,
+          title: deck.title,
+          theme: deck.theme,
+          score,
+          totalQuestions,
+          accuracyPct,
+          awardedCrt,
+          completedAt: nowIso,
+          apiSource: deck.apiSource,
+          gradedAnswers,
+          currentStreak: nextStreak,
+          referralCommissionPaid: Boolean(preparedRef),
+          user: {
+            ...data,
+            crtBalance: nextBalance,
+            dailyBrainStreak: nextStreak,
+            dailyBrainLastDate: todayKey,
+            dailyBrainTotalCompleted: nextTotalCompleted,
+            dailyBrainTotalCrt: nextTotalBrainCrt,
+            completedAchievementsCount: achMeta.unlockedCount,
+            verificationBadgeTier: achMeta.verificationBadgeTier,
+          },
+          serverTime: nowIso,
+        };
+      });
+
+      return res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'ALREADY_COMPLETED') {
+        return res.status(409).json({
+          error: 'ALREADY_COMPLETED',
+          message: `You have already completed today's Daily Brain Challenge (${todayKey}). Return tomorrow at 00:00 ${DAILY_RESET_TIMEZONE}.`,
+        });
+      }
       return handleFirestoreAdminError(err, res);
     }
   });

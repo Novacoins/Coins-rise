@@ -488,6 +488,64 @@
   animation: goldParticleFloat 1.45s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+/* Smooth right-hand-side CRT digit roll (compositor transform + opacity only) */
+@keyframes crtDigitRightTick {
+  0% {
+    opacity: 0.48;
+    transform: translate3d(0, 5px, 0) scale(0.94);
+  }
+  55% {
+    opacity: 1;
+    transform: translate3d(0, -1.5px, 0) scale(1.07);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-crt-digit-tick {
+  animation: crtDigitRightTick 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Reward coin transfer floating smoothly into balance bar */
+@keyframes rewardBalanceFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 16px, 0) scale(0.72);
+  }
+  25% {
+    opacity: 1;
+    transform: translate3d(4px, 0px, 0) scale(1.06);
+  }
+  75% {
+    opacity: 0.95;
+    transform: translate3d(-4px, -6px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-10px, -14px, 0) scale(0.8);
+  }
+}
+
+.animate-reward-transfer {
+  animation: rewardBalanceFloat 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Friendly celebratory float for flanking characters in Daily Reward popup */
+@keyframes sideMascotBounce {
+  0%, 100% {
+    transform: translate3d(0, 0px, 0) rotate(-2deg);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0) rotate(2deg);
+  }
+}
+
+.animate-side-mascot {
+  animation: sideMascotBounce 2.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-tier-red,
   .animate-tier-green,
@@ -514,7 +572,10 @@
   .animate-frog-celebrate,
   .animate-coin-spin,
   .animate-trading-aura,
-  .animate-gold-particle {
+  .animate-gold-particle,
+  .animate-crt-digit-tick,
+  .animate-reward-transfer,
+  .animate-side-mascot {
     animation: none !important;
   }
 }

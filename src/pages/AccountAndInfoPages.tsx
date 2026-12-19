@@ -10,6 +10,10 @@ import {
   Compass,
   Headphones,
   Info,
+  KeyRound,
+  Link2,
+  LogIn,
+  Mail,
   Pickaxe,
   RefreshCw,
   Search,
@@ -58,6 +62,12 @@ export const ProfilePage: React.FC = () => {
     plus5ProgressPct,
     iamSetupRequired,
     lagosTodayKey,
+    accountAuthBusy,
+    linkWithGoogle,
+    signInExistingGoogle,
+    linkWithEmail,
+    signInExistingEmail,
+    sendPasswordReset,
   } = useCoinsRise();
   const [nameInput, setNameInput] = useState(user?.displayName || '');
   const [saving, setSaving] = useState(false);
@@ -65,6 +75,9 @@ export const ProfilePage: React.FC = () => {
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [countryPickerOpen, setCountryPickerOpen] = useState(false);
   const [countrySearch, setCountrySearch] = useState('');
+  const [authTab, setAuthTab] = useState<'link' | 'signin'>('link');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
 
   useEffect(() => {
     if (user?.displayName) setNameInput(user.displayName);
@@ -587,6 +600,145 @@ export const ProfilePage: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Cross-Device Account Backup & Sign-In (Google + Email/Password) */}
+        <div className="rounded-xl bg-black/50 border border-[#f5b726]/40 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#fde68a] flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#f5b726]" />
+                Cross-Device Account Backup &amp; Sync
+              </h2>
+              <p className="text-[11px] text-stone-400 mt-0.5">
+                Keep your CRT balance, 37-day mining progress, and referral history safe across phones, browsers, and incognito windows.
+              </p>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wide border ${
+                !user?.isAnonymous
+                  ? 'bg-emerald-950/60 border-emerald-500/45 text-emerald-300'
+                  : 'bg-amber-950/60 border-amber-500/45 text-amber-300'
+              }`}
+            >
+              {!user?.isAnonymous ? 'Cloud Protected' : 'Guest Session'}
+            </span>
+          </div>
+
+          {!user?.isAnonymous ? (
+            <div className="rounded-xl bg-emerald-950/25 border border-emerald-500/35 p-3 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="truncate">
+                  Synced Account: <strong className="text-white">{user?.linkedEmail || firebaseUser?.email || 'Google Account'}</strong>
+                </span>
+              </div>
+              <span className="text-[11px] text-emerald-300">
+                Same UID &amp; balance load automatically whenever you sign in on another device.
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex gap-2 border-b border-stone-800 pb-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('link')}
+                  className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                    authTab === 'link'
+                      ? 'bg-[#f5b726] text-black'
+                      : 'bg-black/50 border border-stone-800 text-stone-300'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  Save This Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthTab('signin')}
+                  className={`px-3 py-1.5 rounded-lg font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                    authTab === 'signin'
+                      ? 'bg-[#f5b726] text-black'
+                      : 'bg-black/50 border border-stone-800 text-stone-300'
+                  }`}
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  Load Existing Account
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={accountAuthBusy}
+                onClick={() => (authTab === 'link' ? linkWithGoogle() : signInExistingGoogle())}
+                className="w-full min-h-[42px] rounded-xl bg-white hover:bg-stone-100 text-black font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Shield className="w-4 h-4 text-[#b45309]" />
+                {accountAuthBusy
+                  ? 'Connecting Google…'
+                  : authTab === 'link'
+                  ? 'Link Google Account (Keep Current CRT Balance)'
+                  : 'Sign In with Existing Google Account'}
+              </button>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!authEmail.trim() || authPassword.length < 6) {
+                    notify('error', 'Enter a valid email address and a password (min 6 characters).');
+                    return;
+                  }
+                  const ok =
+                    authTab === 'link'
+                      ? await linkWithEmail(authEmail, authPassword)
+                      : await signInExistingEmail(authEmail, authPassword);
+                  if (ok) {
+                    setAuthPassword('');
+                  }
+                }}
+                className="space-y-2 pt-1"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="email"
+                    required
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="Email address"
+                    className="bg-black/65 border border-stone-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726]"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Password (min 6 chars)"
+                    className="bg-black/65 border border-stone-700 rounded-xl px-3 py-2 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-[#f5b726]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="submit"
+                    disabled={accountAuthBusy}
+                    className="px-4 py-2 rounded-xl bg-[#f5b726]/20 border border-[#f5b726]/65 hover:bg-[#f5b726]/30 text-[#fde68a] font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    {authTab === 'link' ? 'Link Email & Password' : 'Sign In with Email'}
+                  </button>
+                  {authTab === 'signin' && (
+                    <button
+                      type="button"
+                      disabled={accountAuthBusy}
+                      onClick={() => sendPasswordReset(authEmail)}
+                      className="text-[11px] text-stone-400 hover:text-[#fde68a] underline cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+          )}
         </div>
 
       </div>
@@ -1147,7 +1299,7 @@ export const SettingsPage: React.FC = () => {
             <div className="text-stone-300">
               Mode:{' '}
               <strong className={user?.isAnonymous ? 'text-amber-300' : 'text-emerald-300'}>
-                {user?.isAnonymous ? 'Anonymous Session (Link Google in Profile for cross-device safety)' : `Linked (${user?.linkedEmail || 'Google Account'})`}
+                {user?.isAnonymous ? 'Anonymous Session (Link Google or Email in Profile for cross-device safety)' : `Linked (${user?.linkedEmail || 'Google Account'})`}
               </strong>
             </div>
             <div className="text-[11px] text-stone-500 font-mono-tabular truncate">
@@ -1205,7 +1357,17 @@ export const SettingsPage: React.FC = () => {
             <div>
               CoinGecko API:{' '}
               <span className={integrations.coingeckoConfigured ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                {integrations.coingeckoConfigured ? 'Configured' : 'COINGECKO_API_KEY Needed'}
+                {integrations.coingeckoApiKeyConfigured
+                  ? 'Configured (API Key Active)'
+                  : integrations.coingeckoConfigured
+                  ? 'Connected (Live Public Feed)'
+                  : 'Unavailable'}
+              </span>
+            </div>
+            <div>
+              Daily Brain Challenge:{' '}
+              <span className={integrations.dailyBrainChallengeConfigured ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                {integrations.dailyBrainChallengeConfigured ? 'Configured & Live' : 'API Secret Needed'}
               </span>
             </div>
             <div>
@@ -1284,7 +1446,7 @@ export const AboutPage: React.FC = () => (
           <div>• Plus 5 (Green Triangle): {TIER_CONFIG.plus5.ratePerSec.toFixed(9)} CRT / sec (Automatic after 37 elapsed days)</div>
           <div>• Plus 10 (Gold Star): {TIER_CONFIG.plus10.ratePerSec.toFixed(9)} CRT / sec (Immediate upon verified $5 upgrade)</div>
           <div>• Miner Tap Reward: +5 CRT per server-validated pickaxe strike</div>
-          <div>• Daily Reward: +200 CRT (Day 1) up to +600 CRT (Day 7) once per Africa/Lagos day</div>
+          <div>• Daily Reward: Exact +200 CRT per eligible claim across the 7-day cycle (resets daily at Africa/Lagos midnight)</div>
           <div>• Referral Commission: 5% on qualifying referral earnings</div>
         </div>
       </div>

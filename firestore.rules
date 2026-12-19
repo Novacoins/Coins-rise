@@ -188,6 +188,13 @@ service cloud.firestore {
         allow list: if isValidId(userId) && isValidId(challengeId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
         allow write: if false;
       }
+
+      // Daily Brain Challenge daily completions (read-only to owner; backend-managed)
+      match /brainChallenges/{dateKey} {
+        allow get: if isValidId(userId) && isValidId(dateKey) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.userId == userId;
+        allow write: if false;
+      }
     }
 
     // Community messages (written via backend moderation; only approved messages visible to general users)

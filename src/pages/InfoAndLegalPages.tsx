@@ -277,7 +277,7 @@ export const FaqPage: React.FC = () => {
       items: [
         {
           q: 'How do the 7 daily reward steps work and when do they reset?',
-          a: `Daily Reward runs on a 7-day cycle starting at +${DAILY_REWARD_CRT} CRT on Day 1 and scaling up to +600 CRT on Day 7. Claims reset daily at 00:00 Africa/Lagos time with duplicate-claim protection.`,
+          a: `Daily Reward runs on a 7-day streak cycle awarding an exact +${DAILY_REWARD_CRT} CRT per eligible daily claim. Claims reset daily at 00:00 Africa/Lagos time with duplicate-claim protection.`,
           ctaLabel: 'Open Daily Reward',
           ctaRoute: 'daily-reward',
         },

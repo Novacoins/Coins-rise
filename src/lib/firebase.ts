@@ -1,9 +1,16 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   browserLocalPersistence,
+  EmailAuthProvider,
   getAuth,
+  GoogleAuthProvider,
+  linkWithCredential,
+  linkWithPopup,
+  sendPasswordResetEmail,
   setPersistence,
   signInAnonymously,
+  signInWithEmailAndPassword,
+  signInWithPopup,
   User,
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
@@ -151,4 +158,37 @@ export async function ensureAnonymousSession(): Promise<User> {
       });
   }
   return pendingAnonAuth;
+}
+
+export async function linkAnonymousWithGoogle(): Promise<User> {
+  const current = auth.currentUser || (await ensureAnonymousSession());
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await linkWithPopup(current, provider);
+  return cred.user;
+}
+
+export async function signInWithGoogleAccount(): Promise<User> {
+  await persistencePromise;
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  return cred.user;
+}
+
+export async function linkAnonymousWithEmail(email: string, password: string): Promise<User> {
+  const current = auth.currentUser || (await ensureAnonymousSession());
+  const credential = EmailAuthProvider.credential(email.trim(), password);
+  const cred = await linkWithCredential(current, credential);
+  return cred.user;
+}
+
+export async function signInWithEmailAccount(email: string, password: string): Promise<User> {
+  await persistencePromise;
+  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return cred.user;
+}
+
+export async function sendAccountPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }

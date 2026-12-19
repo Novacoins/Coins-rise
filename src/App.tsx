@@ -13,6 +13,9 @@ import { HomePage } from './pages/HomePage';
 const DailyRewardPage = lazy(() =>
   import('./pages/EngagementPages').then((m) => ({ default: m.DailyRewardPage }))
 );
+const DailyBrainChallengePage = lazy(() =>
+  import('./pages/DailyBrainChallengePage').then((m) => ({ default: m.DailyBrainChallengePage }))
+);
 const CandleTapPage = lazy(() =>
   import('./pages/CandleTapPage').then((m) => ({ default: m.CandleTapPage }))
 );
@@ -111,22 +114,16 @@ const PageRouter: React.FC = () => {
         return <HomePage />;
       case 'daily-reward':
         return <DailyRewardPage />;
+      case 'daily-brain-challenge':
+        return <DailyBrainChallengePage />;
       case 'candletap':
         return <CandleTapPage />;
       case 'market-challenges':
         return <MarketChallengesHubPage />;
-      case 'challenge-market-pulse':
-        return <MarketChallengeArenaPage challengeId="market_pulse" />;
-      case 'challenge-candle-momentum':
-        return <MarketChallengeArenaPage challengeId="candle_momentum" />;
       case 'challenge-three-colour-race':
         return <MarketChallengeArenaPage challengeId="three_colour_race" />;
-      case 'challenge-crypto-surge':
-        return <MarketChallengeArenaPage challengeId="crypto_surge" />;
       case 'challenge-market-wave':
         return <MarketChallengeArenaPage challengeId="market_wave" />;
-      case 'challenge-multi-crypto-race':
-        return <MarketChallengeArenaPage challengeId="multi_crypto_race" />;
       case 'achievement':
         return <AchievementsPage />;
       case 'tasks':

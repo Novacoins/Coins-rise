@@ -936,13 +936,29 @@ export const RedeemPage: React.FC = () => {
 };
 
 export const WalletPage: React.FC = () => {
-  const { user, firebaseUser, liveCrtBalance, platformConfig, navigate, apiFetch, iamSetupRequired } =
-    useCoinsRise();
+  const {
+    user,
+    firebaseUser,
+    liveCrtBalance,
+    platformConfig,
+    navigate,
+    apiFetch,
+    iamSetupRequired,
+    demoMode,
+  } = useCoinsRise();
   const [ledgerEntries, setLedgerEntries] = useState<any[]>([]);
   const [loadingLedger, setLoadingLedger] = useState(true);
   const [txStatusFilter, setTxStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
 
   useEffect(() => {
+    if (demoMode) {
+      setLoadingLedger(true);
+      apiFetch('/api/user/ledger?limit=100')
+        .then((res) => setLedgerEntries(res?.entries || []))
+        .catch(() => {})
+        .finally(() => setLoadingLedger(false));
+      return;
+    }
     if (!firebaseUser?.uid || iamSetupRequired) {
       setLoadingLedger(false);
       return;
@@ -963,7 +979,7 @@ export const WalletPage: React.FC = () => {
           .catch(() => {})
       )
       .finally(() => setLoadingLedger(false));
-  }, [firebaseUser?.uid, user?.crtBalance, iamSetupRequired, apiFetch]);
+  }, [firebaseUser?.uid, user?.crtBalance, iamSetupRequired, demoMode, apiFetch]);
 
   const breakdown = useMemo(() => {
     const totals = {
@@ -980,7 +996,11 @@ export const WalletPage: React.FC = () => {
       else if (e.eventType === 'tap_reward') totals.tapRewards += amt;
       else if (e.eventType === 'daily_reward') totals.dailyRewards += amt;
       else if (e.eventType === 'referral_commission') totals.referralCommissions += amt;
-      else if (e.eventType === 'achievement_reward' || e.eventType === 'task_reward') {
+      else if (
+        e.eventType === 'achievement_reward' ||
+        e.eventType === 'task_reward' ||
+        e.eventType === 'brain_challenge_reward'
+      ) {
         totals.achievementRewards += amt;
       } else if (
         (e.eventType === 'redemption_debit' || e.eventType === 'redemption_request') &&
@@ -1063,7 +1083,7 @@ export const WalletPage: React.FC = () => {
               </div>
             </div>
             <div className="rounded-xl bg-black/45 border border-stone-800 p-3">
-              <div className="text-[11px] text-stone-400">Achievement &amp; Task Rewards</div>
+              <div className="text-[11px] text-stone-400">Challenges &amp; Achievements</div>
               <div className="font-mono-tabular text-sm font-bold text-emerald-300 mt-0.5">
                 +{formatCrt(breakdown.achievementRewards, 2)}
               </div>
@@ -1182,7 +1202,7 @@ export const WalletPage: React.FC = () => {
 };
 
 export const HistoryPage: React.FC = () => {
-  const { firebaseUser, apiFetch, iamSetupRequired } = useCoinsRise();
+  const { firebaseUser, apiFetch, iamSetupRequired, demoMode } = useCoinsRise();
   const [entries, setEntries] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -1193,6 +1213,19 @@ export const HistoryPage: React.FC = () => {
   const PAGE_SIZE = 40;
 
   useEffect(() => {
+    if (demoMode) {
+      setLoading(true);
+      apiFetch(`/api/user/ledger?limit=${PAGE_SIZE}`)
+        .then((res) => {
+          setEntries(res?.entries || []);
+          setLastDoc(null);
+          setNextApiCursor(res?.nextCursor || null);
+          setHasMore(Boolean(res?.hasMore));
+        })
+        .catch(() => {})
+        .finally(() => setLoading(false));
+      return;
+    }
     if (!firebaseUser?.uid || iamSetupRequired) {
       setLoading(false);
       return;
@@ -1224,7 +1257,7 @@ export const HistoryPage: React.FC = () => {
           .catch(() => {})
       )
       .finally(() => setLoading(false));
-  }, [firebaseUser?.uid, iamSetupRequired, apiFetch]);
+  }, [firebaseUser?.uid, iamSetupRequired, demoMode, apiFetch]);
 
   const loadOlderEntries = async () => {
     if (!firebaseUser?.uid || loadingMore || iamSetupRequired) return;
@@ -1310,6 +1343,7 @@ export const HistoryPage: React.FC = () => {
               { id: 'daily_reward', label: 'Daily Reward' },
               { id: 'candletap_reward', label: 'CandleTap (+5 CRT)' },
               { id: 'market_challenge_reward', label: 'Market Challenges (+5 CRT)' },
+              { id: 'brain_challenge_reward', label: 'Brain Challenge' },
               { id: 'achievement_reward', label: 'Achievements' },
               { id: 'referral_commission', label: '5% Referral' },
               { id: 'task_reward', label: 'Tasks' },

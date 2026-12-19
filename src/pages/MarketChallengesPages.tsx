@@ -7,13 +7,10 @@ import {
   Info,
   RefreshCw,
   ShieldAlert,
-  TrendingDown,
-  TrendingUp,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { useCoinsRise } from '../context/CoinsRiseContext';
 import {
-  CandleBar,
   CandleTapColor,
   getMarketChallengeDef,
   MarketChallengeId,
@@ -23,19 +20,7 @@ import { CARD_VISUALS } from '../lib/cardVisuals';
 import { playCandleImpactBoom, playCandleWinFanfare } from '../lib/sound';
 import { ChallengeMascotPopup, ChallengePopupData } from '../components/ChallengeMascotPopup';
 import { ChallengeCardsGrid, ChallengeDailyProgressItem } from '../components/ChallengeCardsGrid';
-
-interface LiveChallengeCoinItem {
-  id: string;
-  symbol: string;
-  name: string;
-  pairLabel: string;
-  priceDecimals: number;
-  price: number;
-  change24h: number;
-  sparkline: number[];
-  normalizedCurve: number[];
-  updatedAt: string;
-}
+import { CrtBalanceDisplay } from '../components/CrtBalanceDisplay';
 
 interface ActiveChallengeRound {
   roundId: string;
@@ -48,14 +33,6 @@ interface ActiveChallengeRound {
   rewardCrt: number;
   createdAtMs: number;
   payload: any;
-}
-
-function formatUsdPrice(price: number, decimals: number): string {
-  if (!Number.isFinite(price)) return '$0.00';
-  return `$${price.toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  })}`;
 }
 
 function formatClock(iso: string): string {
@@ -72,47 +49,65 @@ function getColorMeta(col: CandleTapColor) {
   if (col === 'green') {
     return {
       label: 'GREEN',
+      title: 'Green Bullish',
       stroke: '#4ade80',
       fill: '#22c55e',
-      darkFill: '#15803d',
-      glow: 'rgba(34,197,94,0.45)',
+      darkFill: '#064e3b',
+      midFill: '#16a34a',
+      glow: 'rgba(34,197,94,0.55)',
+      glowSoft: 'rgba(34,197,94,0.22)',
       btnClass:
-        'bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 border-emerald-300/75 text-black shadow-[0_6px_22px_rgba(34,197,94,0.38)]',
+        'bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-700 border-emerald-300/80 text-black shadow-[0_6px_22px_rgba(34,197,94,0.4)]',
     };
   }
   if (col === 'red') {
     return {
       label: 'RED',
+      title: 'Red Pressure',
       stroke: '#f87171',
       fill: '#ef4444',
-      darkFill: '#b91c1c',
-      glow: 'rgba(239,68,68,0.45)',
+      darkFill: '#7f1d1d',
+      midFill: '#dc2626',
+      glow: 'rgba(239,68,68,0.55)',
+      glowSoft: 'rgba(239,68,68,0.22)',
       btnClass:
-        'bg-gradient-to-b from-red-400 via-red-500 to-red-700 border-red-300/75 text-white shadow-[0_6px_22px_rgba(239,68,68,0.38)]',
+        'bg-gradient-to-b from-red-400 via-red-500 to-red-700 border-red-300/80 text-white shadow-[0_6px_22px_rgba(239,68,68,0.4)]',
     };
   }
   return {
     label: 'GOLD',
-    stroke: '#fde68a',
+    title: 'Gold Dominance',
+    stroke: '#fef08a',
     fill: '#f5b726',
-    darkFill: '#b45309',
-    glow: 'rgba(245,183,38,0.48)',
+    darkFill: '#78350f',
+    midFill: '#d97706',
+    glow: 'rgba(245,183,38,0.62)',
+    glowSoft: 'rgba(245,183,38,0.26)',
     btnClass:
-      'bg-gradient-to-b from-[#fef08a] via-[#f5b726] to-[#d97706] border-[#fde68a]/85 text-black shadow-[0_6px_22px_rgba(245,183,38,0.4)]',
+      'bg-gradient-to-b from-[#fef08a] via-[#f5b726] to-[#d97706] border-[#fde68a]/90 text-black shadow-[0_6px_22px_rgba(245,183,38,0.45)]',
   };
 }
 
 /**
- * Market Challenges Hub Page (accessible from Left Menu -> Market Challenges)
+ * Market Challenges Hub Page (shows only the 2 active Market Challenges + CandleTap link)
  */
 export const MarketChallengesHubPage: React.FC = () => {
-  const { user, liveCrtFormatted9, navigate, apiFetch, iamSetupRequired } = useCoinsRise();
+  const {
+    user,
+    liveCrtFormatted9,
+    navigate,
+    apiFetch,
+    iamSetupRequired,
+    demoMode,
+    rewardPulseKey,
+    lastRewardEvent,
+  } = useCoinsRise();
   const [statsByChallenge, setStatsByChallenge] = useState<
     Record<string, ChallengeDailyProgressItem>
   >({});
 
   useEffect(() => {
-    if (iamSetupRequired) return;
+    if (iamSetupRequired && !demoMode) return;
     apiFetch('/api/challenges/summary')
       .then((res) => {
         if (Array.isArray(res?.challenges)) {
@@ -124,7 +119,7 @@ export const MarketChallengesHubPage: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [apiFetch, iamSetupRequired]);
+  }, [apiFetch, iamSetupRequired, demoMode]);
 
   return (
     <div className="max-w-4xl mx-auto space-y-4 pb-6">
@@ -153,14 +148,19 @@ export const MarketChallengesHubPage: React.FC = () => {
               Coins Rise Market Challenges
             </h1>
             <p className="text-xs text-stone-300 max-w-xl">
-              Six fast interactive market challenges plus CandleTap. Every verified win credits +5 CRT straight into your unified Coins Rise balance.
+              Two high-precision market challenges plus CandleTap. Every verified win credits +5 CRT straight into your unified Coins Rise balance.
             </p>
           </div>
-          <div className="rounded-xl bg-black/70 border border-[#f5b726]/50 px-3.5 py-2 text-right">
+          <div className="rounded-xl bg-black/75 border border-[#f5b726]/50 px-3.5 py-2 text-right">
             <div className="text-[10px] uppercase tracking-wider text-stone-400">Unified CRT</div>
-            <div className="font-mono-tabular text-base font-extrabold text-[#f5b726]">
-              {liveCrtFormatted9} CRT
-            </div>
+            <CrtBalanceDisplay
+              formattedValue={liveCrtFormatted9}
+              reducedMotion={Boolean(user?.reducedMotion)}
+              rewardPulseKey={rewardPulseKey}
+              lastRewardAmount={lastRewardEvent?.amountCrt || 0}
+              className="font-mono-tabular text-base font-extrabold text-[#f5b726]"
+              unitClassName="text-xs font-bold text-[#fde68a]"
+            />
           </div>
         </div>
       </div>
@@ -197,7 +197,7 @@ export const MarketChallengesHubPage: React.FC = () => {
 };
 
 // =========================================================================
-// Shared Interactive Market Challenge Arena (Powers all 6 individual pages)
+// Shared Interactive Market Challenge Arena (Three-Colour Race & Market Wave)
 // =========================================================================
 export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId }> = ({
   challengeId,
@@ -211,6 +211,9 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
     navigate,
     notify,
     iamSetupRequired,
+    demoMode,
+    rewardPulseKey,
+    lastRewardEvent,
   } = useCoinsRise();
 
   const [phase, setPhase] = useState<'loading' | 'open' | 'resolving' | 'error'>('loading');
@@ -225,20 +228,14 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
   const [popup, setPopup] = useState<ChallengePopupData | null>(null);
   const [balanceFlash, setBalanceFlash] = useState<boolean>(false);
 
-  // Visual state for individual challenge mechanics
-  const [candlesStream, setCandlesStream] = useState<Array<CandleBar & { momentumPct?: number }>>([]);
-  const [peakCandleId, setPeakCandleId] = useState<string | null>(null);
-  const [raceTowers, setRaceTowers] = useState<Array<{ color: CandleTapColor; level: number; displayLevel: number }>>([]);
-  const [waveTick, setWaveTick] = useState<number>(0);
-  const [activeCryptoTab, setActiveCryptoTab] = useState<string>('BTC');
-  const [liveCoins, setLiveCoins] = useState<LiveChallengeCoinItem[]>([]);
+  const [raceTowers, setRaceTowers] = useState<Array<{ color: CandleTapColor; level: number }>>([]);
+  const [animPhaseMs, setAnimPhaseMs] = useState<number>(0);
   const [revealSummary, setRevealSummary] = useState<any>(null);
 
   const submittingRef = useRef<boolean>(false);
-  const candleStepRef = useRef<number>(0);
 
   const loadChallengeStatus = useCallback(async () => {
-    if (iamSetupRequired) return;
+    if (iamSetupRequired && !demoMode) return;
     try {
       const status = await apiFetch(`/api/challenges/${challengeId}/status`);
       if (typeof status?.dailyUsed === 'number') setDailyUsed(status.dailyUsed);
@@ -248,11 +245,11 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
     } catch {
       // Non-fatal
     }
-  }, [apiFetch, challengeId, iamSetupRequired]);
+  }, [apiFetch, challengeId, iamSetupRequired, demoMode]);
 
   const startNewRound = useCallback(
     async (preservePopup = false) => {
-      if (iamSetupRequired) {
+      if (iamSetupRequired && !demoMode) {
         setPhase('error');
         setErrorMsg('Firebase connection setup is required before starting challenge rounds.');
         return;
@@ -291,27 +288,14 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
         if (typeof res.dailyUsed === 'number') setDailyUsed(res.dailyUsed);
         if (typeof res.dailyLimit === 'number') setDailyLimit(res.dailyLimit);
 
-        // Hydrate specific challenge state
-        if (challengeId === 'market_pulse' || challengeId === 'candle_momentum') {
-          const list = Array.isArray(res.payload?.candles) ? res.payload.candles : [];
-          setCandlesStream(list);
-          setPeakCandleId(res.payload?.peakCandleId ? String(res.payload.peakCandleId) : null);
-          candleStepRef.current = 0;
-        } else if (challengeId === 'three_colour_race') {
+        if (challengeId === 'three_colour_race') {
           const towers = Array.isArray(res.payload?.towers) ? res.payload.towers : [];
           setRaceTowers(
             towers.map((t: any) => ({
               color: t.color as CandleTapColor,
               level: Number(t.level || 60),
-              displayLevel: Number(t.level || 60),
             }))
           );
-        } else if (challengeId === 'crypto_surge' || challengeId === 'multi_crypto_race') {
-          const coins = Array.isArray(res.payload?.coins) ? res.payload.coins : [];
-          setLiveCoins(coins);
-          if (coins.length > 0 && !coins.some((c: LiveChallengeCoinItem) => c.symbol === activeCryptoTab)) {
-            setActiveCryptoTab(coins[0].symbol);
-          }
         }
 
         setPhase('open');
@@ -323,7 +307,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
         );
       }
     },
-    [activeCryptoTab, apiFetch, challengeId, def.dataNotice, def.question, def.title, iamSetupRequired]
+    [apiFetch, challengeId, def.dataNotice, def.question, def.title, iamSetupRequired, demoMode]
   );
 
   useEffect(() => {
@@ -333,155 +317,20 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
     loadChallengeStatus();
     startNewRound(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [challengeId, iamSetupRequired]);
+  }, [challengeId, iamSetupRequired, demoMode]);
 
-  // Live continuous animation loop for simulated charts (1s candlestick stream / 240ms race & wave)
+  // Smooth 60fps requestAnimationFrame loop for both Three-Colour Race & Market Wave
   useEffect(() => {
     if (phase !== 'open' || !round || user?.reducedMotion) return;
-
-    if (challengeId === 'market_pulse' || challengeId === 'candle_momentum') {
-      const id = window.setInterval(() => {
-        candleStepRef.current += 1;
-        const step = candleStepRef.current;
-
-        setCandlesStream((prev) => {
-          if (prev.length < 6) return prev;
-          const isPulse = challengeId === 'market_pulse';
-
-          if (isPulse) {
-            const peakBar = prev.find((b) => b.id === peakCandleId);
-            const maxBarHigh = prev.reduce((m, b) => Math.max(m, b.high), 1120);
-            const minBarLow = prev.reduce((m, b) => Math.min(m, b.low), 1000);
-            const spread = Math.max(20, maxBarHigh - minBarLow);
-
-            const shifted = prev.slice(1).map((b, idx) => {
-              const isPeak = b.id === peakCandleId;
-              const wave = Math.sin(step * 0.8 + idx * 0.7);
-              if (isPeak) {
-                const newHigh = maxBarHigh + Math.max(0, wave * spread * 0.015);
-                const span = Math.max(spread * 0.2, Math.abs(b.close - b.open));
-                const bodyTop = newHigh - spread * 0.06;
-                const bodyBot = Math.max(minBarLow + 4, bodyTop - span);
-                return {
-                  ...b,
-                  high: newHigh,
-                  low: Math.max(minBarLow, bodyBot - 3),
-                  open: b.color === 'red' ? bodyTop : bodyBot,
-                  close: b.color === 'red' ? bodyBot : bodyTop,
-                };
-              }
-              const delta = wave * spread * 0.028;
-              const cap = peakBar ? peakBar.high - spread * 0.1 : maxBarHigh - 10;
-              const nextHigh = Math.min(cap, Math.max(minBarLow + 18, b.high + delta));
-              const span = Math.max(spread * 0.14, Math.min(spread * 0.34, Math.abs(b.close - b.open) + delta * 0.2));
-              const bodyTop = nextHigh - spread * 0.06;
-              const bodyBot = Math.max(minBarLow + 4, bodyTop - span);
-              return {
-                ...b,
-                high: nextHigh,
-                low: Math.max(minBarLow, bodyBot - 3),
-                open: b.color === 'red' ? bodyTop : bodyBot,
-                close: b.color === 'red' ? bodyBot : bodyTop,
-              };
-            });
-
-            // Append live moving rightmost candle while preserving server-locked winner peak
-            const cols: CandleTapColor[] = ['green', 'red', 'gold'];
-            const nextCol = cols[step % 3];
-            const peakIdx = shifted.findIndex((b) => b.id === peakCandleId);
-            const recyclePeak = peakIdx !== -1 && peakIdx <= 2 && peakBar;
-            const newHigh = recyclePeak
-              ? peakBar!.high
-              : minBarLow + spread * (0.45 + ((step * 17) % 35) / 100);
-            const newSpan = spread * 0.22;
-            const bodyTop = newHigh - spread * 0.06;
-            const bodyBot = Math.max(minBarLow + 4, bodyTop - newSpan);
-            const appendedId = recyclePeak ? peakBar!.id : `live_${Date.now()}_${step}`;
-
-            const appended: CandleBar = {
-              id: appendedId,
-              timeLabel: `${String(new Date().getUTCHours()).padStart(2, '0')}:${String(
-                new Date().getUTCMinutes()
-              ).padStart(2, '0')}`,
-              open: nextCol === 'red' && !recyclePeak ? bodyTop : bodyBot,
-              high: newHigh,
-              low: Math.max(minBarLow, bodyBot - 3),
-              close: nextCol === 'red' && !recyclePeak ? bodyBot : bodyTop,
-              color: recyclePeak ? peakBar!.color : nextCol,
-            };
-
-            const nextList = [...shifted, appended];
-            return nextList;
-          }
-
-          // Candle Momentum: rotate bars horizontally & softly oscillate while preserving percentage spreads
-          const first = prev[0];
-          const rotated = [
-            ...prev.slice(1).map((bar, idx) => {
-              const pulse = 1 + Math.sin(step * 0.9 + idx * 0.6) * 0.002;
-              return {
-                ...bar,
-                open: Math.round(bar.open * pulse * 100) / 100,
-                close: Math.round(bar.close * pulse * 100) / 100,
-                high: Math.round(bar.high * pulse * 100) / 100,
-                low: Math.round(bar.low * pulse * 100) / 100,
-              };
-            }),
-            first,
-          ];
-          return rotated;
-        });
-      }, 1000);
-      return () => window.clearInterval(id);
-    }
-
-    if (challengeId === 'three_colour_race') {
-      const id = window.setInterval(() => {
-        setRaceTowers((prev) =>
-          prev.map((t, idx) => {
-            const jitter = Math.sin(Date.now() / 240 + idx * 2.1) * 3.8;
-            return {
-              ...t,
-              displayLevel: Math.max(20, Math.min(98, t.level + jitter)),
-            };
-          })
-        );
-      }, 220);
-      return () => window.clearInterval(id);
-    }
-
-    if (challengeId === 'market_wave') {
-      const id = window.setInterval(() => {
-        setWaveTick((v) => v + 1);
-      }, 90);
-      return () => window.clearInterval(id);
-    }
-
-    // Live quotes subtle refresh for Crypto Surge / Multi-Crypto Market Race
-    if (challengeId === 'crypto_surge' || challengeId === 'multi_crypto_race') {
-      const id = window.setInterval(() => {
-        apiFetch('/api/challenges/live-market')
-          .then((res) => {
-            if (Array.isArray(res?.coins) && res.coins.length > 0) {
-              setLiveCoins((prev) =>
-                prev.map((p) => {
-                  const match = res.coins.find((c: any) => c.symbol === p.symbol);
-                  if (!match) return p;
-                  return {
-                    ...p,
-                    price: Number(match.price || p.price),
-                    change24h: Number(match.change24h ?? p.change24h),
-                    updatedAt: String(match.updatedAt || p.updatedAt),
-                  };
-                })
-              );
-            }
-          })
-          .catch(() => {});
-      }, 12_000);
-      return () => window.clearInterval(id);
-    }
-  }, [apiFetch, challengeId, peakCandleId, phase, round, user?.reducedMotion]);
+    let rafId = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      setAnimPhaseMs(now - start);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [phase, round, user?.reducedMotion]);
 
   const handleSelectOption = async (selection: string) => {
     if (!round || phase !== 'open' || submittingRef.current) return;
@@ -538,7 +387,9 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
         }
         setBalanceFlash(true);
         window.setTimeout(() => setBalanceFlash(false), 1100);
-        refreshSession();
+        if (!demoMode) {
+          refreshSession();
+        }
       } else {
         playCandleImpactBoom(user?.soundEnabled ?? true);
       }
@@ -569,7 +420,6 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
 
   return (
     <div className="max-w-4xl mx-auto space-y-4 pb-6">
-      {/* Shared Fast Win/Loss Mascot Popup (~1.85s auto-return) */}
       <ChallengeMascotPopup
         result={popup}
         reducedMotion={Boolean(user?.reducedMotion)}
@@ -577,7 +427,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
         autoCloseMs={1850}
       />
 
-      {/* Top Navigation & Individual Challenge Counter Strip */}
+      {/* Top Navigation & Counter Strip */}
       <div className="relative overflow-hidden rounded-2xl bg-[#110e08] border border-[#f5b726]/45 p-4 space-y-3">
         <img
           src={CARD_VISUALS.financialCharts}
@@ -605,19 +455,13 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
               onClick={() => navigate('market-challenges')}
               className="text-xs text-stone-300 hover:text-[#fde68a] cursor-pointer underline-offset-2 hover:underline"
             >
-              All 6 Challenges
+              Market Challenges
             </button>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <span
-              className={`rounded-md px-2 py-0.5 text-[10px] font-bold border ${
-                def.dataMode === 'live'
-                  ? 'bg-emerald-950/65 border-emerald-500/50 text-emerald-300'
-                  : 'bg-amber-950/60 border-[#f5b726]/45 text-[#fde68a]'
-              }`}
-            >
-              {def.dataNotice}
+            <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-amber-950/60 border-[#f5b726]/45 text-[#fde68a]">
+              {demoMode ? 'Demo Mode · Local' : def.dataNotice}
             </span>
             <button
               type="button"
@@ -650,7 +494,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
             </div>
 
             <div
-              className={`rounded-xl bg-black/75 border px-3 py-1.5 text-right transition-all ${
+              className={`rounded-xl bg-black/80 border px-3 py-1.5 text-right transition-all ${
                 balanceFlash
                   ? 'border-emerald-400 shadow-[0_0_24px_rgba(34,197,94,0.45)] animate-balance-glow'
                   : 'border-[#f5b726]/55'
@@ -660,9 +504,15 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
                 <Coins className="w-3 h-3 text-[#f5b726]" />
                 CRT Balance
               </div>
-              <div className="font-mono-tabular text-sm font-extrabold text-[#f5b726]">
-                {liveCrtFormatted9} CRT
-              </div>
+              <CrtBalanceDisplay
+                formattedValue={liveCrtFormatted9}
+                reducedMotion={Boolean(user?.reducedMotion)}
+                rewardPulseKey={rewardPulseKey}
+                lastRewardAmount={lastRewardEvent?.amountCrt || 0}
+                className="font-mono-tabular text-sm font-extrabold text-[#f5b726]"
+                unitClassName="text-xs font-bold text-[#fde68a]"
+                testId="challenge-crt-balance"
+              />
             </div>
           </div>
         </div>
@@ -690,9 +540,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
           <div className="py-16 text-center space-y-2">
             <RefreshCw className="w-7 h-7 text-[#f5b726] animate-spin mx-auto" />
             <div className="text-xs text-stone-300">
-              {def.dataMode === 'live'
-                ? 'Connecting to real CoinGecko & Coinbase live feeds…'
-                : 'Generating verified market challenge state…'}
+              Generating live market challenge state…
             </div>
           </div>
         ) : (
@@ -708,89 +556,48 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
                 </div>
               </div>
               <div className="text-[11px] font-mono-tabular text-stone-400">
-                Source: {round.dataSource} · {formatClock(round.marketUpdatedAt)}
+                {round.dataSource} · {formatClock(round.marketUpdatedAt)}
               </div>
             </div>
 
-            {/* 1) MARKET PULSE CHALLENGE & 2) CANDLE MOMENTUM CHALLENGE */}
-            {(challengeId === 'market_pulse' || challengeId === 'candle_momentum') && (
-              <CandlestickChallengeBoard
-                challengeId={challengeId}
-                candles={candlesStream}
-                revealSummary={revealSummary}
-              />
-            )}
-
-            {/* 3) THREE-COLOUR MARKET RACE */}
-            {challengeId === 'three_colour_race' && (
+            {challengeId === 'three_colour_race' ? (
               <ThreeColourRaceBoard
                 towers={raceTowers}
-                revealSummary={revealSummary}
-              />
-            )}
-
-            {/* 4) CRYPTO PRICE SURGE CHALLENGE */}
-            {challengeId === 'crypto_surge' && (
-              <CryptoSurgeBoard
-                coins={liveCoins}
-                activeSymbol={activeCryptoTab}
-                onSelectTab={setActiveCryptoTab}
-                onPickCoin={handleSelectOption}
+                animPhaseMs={animPhaseMs}
+                reducedMotion={Boolean(user?.reducedMotion)}
                 selectedChoice={selectedChoice}
-                submitting={submitting}
-                dailyReached={dailyReached}
-                windowLabel={String(round.payload?.windowLabel || 'Live 60m Market Window')}
                 revealSummary={revealSummary}
               />
-            )}
-
-            {/* 5) MARKET WAVE CHALLENGE */}
-            {challengeId === 'market_wave' && (
+            ) : (
               <MarketWaveBoard
                 waves={Array.isArray(round.payload?.waves) ? round.payload.waves : []}
-                waveTick={waveTick}
-                revealSummary={revealSummary}
-              />
-            )}
-
-            {/* 6) MULTI-CRYPTO MARKET RACE */}
-            {challengeId === 'multi_crypto_race' && (
-              <MultiCryptoRaceBoard
-                coins={liveCoins}
-                onPickCoin={handleSelectOption}
+                animPhaseMs={animPhaseMs}
+                reducedMotion={Boolean(user?.reducedMotion)}
                 selectedChoice={selectedChoice}
-                submitting={submitting}
-                dailyReached={dailyReached}
-                windowLabel={String(round.payload?.windowLabel || 'Live 60m Market Window')}
                 revealSummary={revealSummary}
               />
             )}
 
-            {/* Action Selection Buttons for Colour-Based Challenges (1, 2, 3, 5) */}
-            {(challengeId === 'market_pulse' ||
-              challengeId === 'candle_momentum' ||
-              challengeId === 'three_colour_race' ||
-              challengeId === 'market_wave') && (
-              <div className="grid grid-cols-3 gap-2.5 pt-1">
-                {(['green', 'red', 'gold'] as CandleTapColor[]).map((col) => {
-                  const meta = getColorMeta(col);
-                  const isPicked = selectedChoice === col.toUpperCase();
-                  return (
-                    <button
-                      key={col}
-                      type="button"
-                      disabled={submitting || dailyReached || phase !== 'open'}
-                      onClick={() => handleSelectOption(col)}
-                      className={`min-h-[52px] rounded-xl border-2 px-3 py-3 text-xs sm:text-sm font-black tracking-wide uppercase transition-all cursor-pointer active:scale-95 disabled:opacity-50 ${
-                        meta.btnClass
-                      } ${isPicked ? 'ring-2 ring-white ring-offset-2 ring-offset-black' : ''}`}
-                    >
-                      {submitting && isPicked ? 'Checking…' : meta.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {/* Responsive High-Contrast Selection Buttons */}
+            <div className="grid grid-cols-3 gap-2.5 sm:gap-3 pt-1">
+              {(['green', 'red', 'gold'] as CandleTapColor[]).map((col) => {
+                const meta = getColorMeta(col);
+                const isPicked = selectedChoice === col.toUpperCase();
+                return (
+                  <button
+                    key={col}
+                    type="button"
+                    disabled={submitting || dailyReached || phase !== 'open'}
+                    onClick={() => handleSelectOption(col)}
+                    className={`min-h-[52px] rounded-xl border-2 px-3 py-3 text-xs sm:text-sm font-black tracking-wide uppercase transition-all cursor-pointer active:scale-95 disabled:opacity-50 ${
+                      meta.btnClass
+                    } ${isPicked ? 'ring-2 ring-white ring-offset-2 ring-offset-black' : ''}`}
+                  >
+                    {submitting && isPicked ? 'Checking…' : meta.label}
+                  </button>
+                );
+              })}
+            </div>
 
             {dailyReached && (
               <div className="rounded-xl bg-amber-950/45 border border-amber-500/45 p-3 text-center text-xs text-amber-200">
@@ -801,7 +608,7 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
         )}
       </div>
 
-      {/* Beginner-Friendly HOW TO PLAY Section */}
+      {/* HOW TO PLAY Section */}
       <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-4 space-y-2.5">
         <div className="flex items-center gap-2 text-sm font-bold text-[#fde68a]">
           <Info className="w-4 h-4 text-[#f5b726]" />
@@ -872,459 +679,328 @@ export const MarketChallengeArenaPage: React.FC<{ challengeId: MarketChallengeId
 };
 
 // =========================================================================
-// Challenge Visual Components (1..6)
+// A. Three-Colour Market Race — Cinematic 3D Crypto Columns Upgrade
 // =========================================================================
 
-const CandlestickChallengeBoard: React.FC<{
-  challengeId: MarketChallengeId;
-  candles: Array<CandleBar & { momentumPct?: number }>;
-  revealSummary: any;
-}> = ({ challengeId, candles, revealSummary }) => {
-  const minLow = useMemo(
-    () => (candles.length ? Math.min(...candles.map((c) => c.low)) : 95),
-    [candles]
-  );
-  const maxHigh = useMemo(
-    () => (candles.length ? Math.max(...candles.map((c) => c.high)) : 120),
-    [candles]
-  );
-  const span = Math.max(1, maxHigh - minLow);
-  const scaleLabels = [0, 0.25, 0.5, 0.75, 1].map((r) => (maxHigh - span * r).toFixed(2));
-
-  return (
-    <div className="space-y-2.5">
-      {challengeId === 'candle_momentum' && (
-        <div className="rounded-lg bg-black/55 border border-[#f5b726]/30 px-3 py-1.5 text-[11px] text-stone-300 flex flex-wrap items-center justify-between gap-2">
-          <span>
-            Momentum Score = <strong className="text-[#fde68a]">(Close − Open) ÷ Open × 100</strong>
-          </span>
-          <span className="text-stone-400">Look for strongest body surge, not thin decoy wicks</span>
-        </div>
-      )}
-
-      <div className="relative rounded-xl bg-[#060503] border border-[#f5b726]/30 p-3">
-        <svg viewBox="0 0 600 220" className="w-full h-52 sm:h-60" role="img" aria-label="Three-colour candlestick chart">
-          {[0.15, 0.35, 0.55, 0.75, 0.92].map((r, i) => (
-            <g key={i}>
-              <line
-                x1="12"
-                y1={20 + r * 175}
-                x2="532"
-                y2={20 + r * 175}
-                stroke="rgba(245,183,38,0.12)"
-                strokeDasharray="3 4"
-              />
-              <text
-                x="540"
-                y={24 + r * 175}
-                fill="#9ca3af"
-                fontSize="10"
-                fontFamily="monospace"
-              >
-                {scaleLabels[i] || ''}
-              </text>
-            </g>
-          ))}
-
-          {candles.map((bar, idx) => {
-            const count = Math.max(1, candles.length);
-            const slotW = 515 / count;
-            const cx = 18 + idx * slotW + slotW / 2;
-            const bodyW = Math.min(20, Math.max(11, slotW * 0.56));
-            const yOf = (val: number) => 20 + ((maxHigh - val) / span) * 175;
-            const yHigh = yOf(bar.high);
-            const yLow = yOf(bar.low);
-            const yTop = yOf(Math.max(bar.open, bar.close));
-            const yBot = yOf(Math.min(bar.open, bar.close));
-            const rectH = Math.max(8, yBot - yTop);
-            const col: CandleTapColor =
-              bar.color === 'red' || bar.color === 'gold' ? bar.color : 'green';
-            const meta = getColorMeta(col);
-
-            return (
-              <g key={bar.id || idx}>
-                <line
-                  x1={cx}
-                  y1={yHigh}
-                  x2={cx}
-                  y2={yLow}
-                  stroke={meta.stroke}
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-                <rect
-                  x={cx - bodyW / 2}
-                  y={yTop}
-                  width={bodyW}
-                  height={rectH}
-                  rx="2.5"
-                  fill={meta.fill}
-                  stroke={meta.stroke}
-                  strokeWidth="1"
-                  style={{ filter: `drop-shadow(0 0 6px ${meta.glow})` }}
-                />
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-
-      {challengeId === 'candle_momentum' && revealSummary?.scores && (
-        <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-mono-tabular">
-          {(['green', 'red', 'gold'] as CandleTapColor[]).map((c) => (
-            <div key={c} className="rounded-lg bg-black/60 border border-stone-800 px-2 py-1">
-              <span className="text-stone-400 uppercase">{c}: </span>
-              <span className="text-[#fde68a] font-bold">
-                +{Number(revealSummary.scores[c] || 0).toFixed(2)}%
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
 const ThreeColourRaceBoard: React.FC<{
-  towers: Array<{ color: CandleTapColor; level: number; displayLevel: number }>;
+  towers: Array<{ color: CandleTapColor; level: number }>;
+  animPhaseMs: number;
+  reducedMotion: boolean;
+  selectedChoice: string | null;
   revealSummary: any;
-}> = ({ towers }) => {
-  return (
-    <div className="rounded-xl bg-[#060503] border border-[#f5b726]/30 p-4 sm:p-5 space-y-3">
-      <div className="relative h-56 flex items-end justify-around gap-4 border-b border-stone-800 pb-2 px-4">
-        {/* Horizontal race benchmark lines */}
-        <div className="pointer-events-none absolute inset-x-4 top-6 border-t border-dashed border-[#f5b726]/35" />
-        <div className="pointer-events-none absolute inset-x-4 top-1/2 border-t border-dashed border-stone-800" />
+}> = ({ towers, animPhaseMs, reducedMotion, selectedChoice, revealSummary }) => {
+  const tSec = animPhaseMs / 1000;
 
-        {towers.map((tower) => {
+  return (
+    <div className="relative overflow-hidden rounded-2xl bg-[radial-gradient(ellipse_at_50%_15%,rgba(245,183,38,0.12)_0%,rgba(12,10,7,0.96)_60%,#050402_100%)] border border-[#f5b726]/35 p-4 sm:p-6 space-y-3 shadow-[inset_0_0_40px_rgba(0,0,0,0.8)]">
+      {/* Subtle 3D trading floor horizon glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-6 bottom-10 h-14 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(245,183,38,0.12)_0%,transparent_70%)] blur-md"
+      />
+
+      <div className="relative h-64 sm:h-72 flex items-end justify-around gap-3 sm:gap-8 border-b border-[#f5b726]/25 pb-3 px-2 sm:px-6">
+        {/* Market Scale Benchmark Gridlines */}
+        {[
+          { pct: '12%', label: 'LEADER LINE', gold: true },
+          { pct: '38%', label: '75 IDX', gold: false },
+          { pct: '64%', label: '50 IDX', gold: false },
+        ].map((grid, i) => (
+          <div
+            key={i}
+            style={{ top: grid.pct }}
+            className={`pointer-events-none absolute inset-x-2 border-t border-dashed flex justify-end ${
+              grid.gold ? 'border-[#f5b726]/45' : 'border-stone-800/80'
+            }`}
+          >
+            <span
+              className={`-mt-2.5 text-[9px] font-mono-tabular px-1.5 rounded bg-black/75 ${
+                grid.gold ? 'text-[#fde68a]' : 'text-stone-500'
+              }`}
+            >
+              {grid.label}
+            </span>
+          </div>
+        ))}
+
+        {towers.map((tower, idx) => {
           const meta = getColorMeta(tower.color);
-          const heightPct = Math.max(18, Math.min(96, tower.displayLevel));
+          const waveOffset = reducedMotion
+            ? 0
+            : Math.sin(tSec * (2.2 + idx * 0.45) + idx * 1.9) * 3.2 +
+              Math.cos(tSec * 1.3 + idx) * 1.4;
+          const displayLevel = Math.max(22, Math.min(96, tower.level + waveOffset));
+          const isPicked = selectedChoice === tower.color.toUpperCase();
+          const finalScore = revealSummary?.levels?.[tower.color];
+
           return (
-            <div key={tower.color} className="flex flex-col items-center justify-end h-full w-24">
-              <div className="text-[11px] font-mono-tabular font-bold text-stone-200 mb-1.5">
-                {meta.label}
-              </div>
-              <div className="w-full h-44 bg-black/75 border border-stone-800 rounded-xl p-1.5 flex items-end">
+            <div key={tower.color} className="relative flex flex-col items-center justify-end h-full w-24 sm:w-28">
+              {/* Live Crypto Market Index Pill */}
+              <div className="mb-2 text-center space-y-0.5">
+                <div className="text-[11px] sm:text-xs font-extrabold tracking-wider text-stone-100">
+                  {meta.label}
+                </div>
                 <div
-                  className="w-full rounded-lg transition-all duration-200 relative overflow-hidden"
-                  style={{
-                    height: `${heightPct}%`,
-                    background: `linear-gradient(to top, ${meta.darkFill}, ${meta.fill}, ${meta.stroke})`,
-                    boxShadow: `0 0 24px ${meta.glow}`,
-                  }}
+                  className="font-mono-tabular text-[11px] font-bold px-2 py-0.5 rounded-md bg-black/75 border border-stone-800"
+                  style={{ color: meta.stroke }}
                 >
-                  <div className="absolute inset-x-0 top-1 h-1.5 bg-white/45 rounded-full mx-1" />
+                  {typeof finalScore === 'number' ? finalScore.toFixed(1) : displayLevel.toFixed(1)} IDX
                 </div>
               </div>
+
+              {/* 3D Illuminated Glass-Chamber Column */}
+              <div
+                className={`relative w-full h-44 sm:h-48 rounded-2xl bg-gradient-to-b from-black/85 via-[#090806]/90 to-black/95 border p-1.5 flex items-end overflow-hidden transition-shadow ${
+                  isPicked
+                    ? 'border-white ring-2 ring-[#fde68a]/80'
+                    : 'border-stone-800/90'
+                }`}
+                style={{
+                  boxShadow: `inset 0 0 18px ${meta.glowSoft}`,
+                }}
+              >
+                {/* Rising 3D Column Body */}
+                <div
+                  className="relative w-full rounded-xl overflow-hidden will-change-transform"
+                  style={{
+                    height: `${displayLevel}%`,
+                    background: `linear-gradient(135deg, ${meta.stroke} 0%, ${meta.fill} 36%, ${meta.midFill} 72%, ${meta.darkFill} 100%)`,
+                    boxShadow: `0 0 28px ${meta.glow}, inset 0 1px 0 rgba(255,255,255,0.55)`,
+                  }}
+                >
+                  {/* Vertical 3D metallic edge highlight */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-1.5 w-2 rounded-full bg-gradient-to-r from-white/40 to-transparent"
+                  />
+                  {/* Specular glowing crown at top of column */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-1 top-1 h-2 rounded-full bg-white/65 blur-[0.5px]"
+                  />
+                  {/* Subtle ambient particles drifting inside column */}
+                  {!reducedMotion && (
+                    <>
+                      <span
+                        className="absolute left-1/4 bottom-2 w-1.5 h-1.5 rounded-full bg-white/75 animate-gold-particle"
+                        style={{ '--px': '4px', '--py': '-38px', animationDelay: `${idx * 0.35}s` } as React.CSSProperties}
+                      />
+                      <span
+                        className="absolute right-1/4 bottom-5 w-1 h-1 rounded-full bg-white/60 animate-gold-particle"
+                        style={{ '--px': '-5px', '--py': '-42px', animationDelay: `${0.7 + idx * 0.25}s` } as React.CSSProperties}
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Column Floor Reflection Glow */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none mt-1.5 h-2 w-4/5 rounded-full blur-sm opacity-75"
+                style={{ backgroundColor: meta.fill }}
+              />
             </div>
           );
         })}
       </div>
-      <div className="text-center text-[11px] text-stone-400">
-        Track the highest illuminated market strength tower against the dashed top benchmark.
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-300 px-1">
+        <span>
+          Track the three live glowing columns — select the colour leading above the benchmark.
+        </span>
+        <span className="font-mono-tabular text-[#fde68a] font-semibold">
+          Correct Read = +5 CRT
+        </span>
       </div>
     </div>
   );
 };
 
+// =========================================================================
+// B. Market Wave Challenge — Cinematic Smooth Multi-Harmonic Financial Waves
+// =========================================================================
+
 const MarketWaveBoard: React.FC<{
   waves: Array<{ color: CandleTapColor; peakLevel: number; phaseOffset: number; frequency: number }>;
-  waveTick: number;
+  animPhaseMs: number;
+  reducedMotion: boolean;
+  selectedChoice: string | null;
   revealSummary: any;
-}> = ({ waves, waveTick }) => {
-  const buildWavePath = (
-    peakLevel: number,
-    phaseOffset: number,
-    frequency: number
-  ) => {
-    const pts: string[] = [];
-    const steps = 36;
-    const baseAmplitude = 18;
-    const crestY = 195 - (peakLevel / 100) * 160;
-    for (let i = 0; i <= steps; i++) {
-      const x = (i / steps) * 580 + 10;
-      const t = (i / steps) * Math.PI * 2 * frequency + phaseOffset + waveTick * 0.14;
-      const env = Math.sin((i / steps) * Math.PI);
-      const y = crestY + 26 - (Math.sin(t) * 0.5 + 0.5) * baseAmplitude * env - env * 22;
-      pts.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
-    }
-    return pts.join(' ');
-  };
+}> = ({ waves, animPhaseMs, reducedMotion, selectedChoice, revealSummary }) => {
+  const tSec = reducedMotion ? 0 : animPhaseMs / 1000;
+
+  const waveShapes = useMemo(() => {
+    const steps = 72;
+    return waves.map((w) => {
+      const crestY = 200 - (w.peakLevel / 100) * 165;
+      const pts: Array<{ x: number; y: number }> = [];
+      let highestPt = { x: 300, y: 210 };
+
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const x = 14 + u * 572;
+        const envelope = Math.pow(Math.sin(u * Math.PI), 0.78);
+        const carrier =
+          Math.sin(u * Math.PI * 2 * w.frequency + w.phaseOffset + tSec * 2.15) * 0.65 +
+          Math.cos(u * Math.PI * 3.2 + w.phaseOffset * 1.4 - tSec * 1.45) * 0.35;
+        const lift = envelope * (28 + carrier * 13);
+        const y = Math.max(18, Math.min(208, crestY + 30 - lift));
+        pts.push({ x, y });
+        if (y < highestPt.y) {
+          highestPt = { x, y };
+        }
+      }
+
+      const linePath = pts
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+        .join(' ');
+      const areaPath = `${linePath} L 586 218 L 14 218 Z`;
+
+      return {
+        ...w,
+        linePath,
+        areaPath,
+        highestPt,
+      };
+    });
+  }, [waves, tSec]);
 
   return (
-    <div className="rounded-xl bg-[#060503] border border-[#f5b726]/30 p-3 space-y-2">
-      <svg viewBox="0 0 600 220" className="w-full h-52 sm:h-60" role="img" aria-label="Three-colour financial wave chart">
-        {[40, 80, 120, 160].map((y) => (
+    <div className="relative overflow-hidden rounded-2xl bg-[radial-gradient(ellipse_at_50%_20%,rgba(245,183,38,0.1)_0%,rgba(9,7,5,0.98)_65%,#050402_100%)] border border-[#f5b726]/35 p-3.5 sm:p-5 space-y-3 shadow-[inset_0_0_36px_rgba(0,0,0,0.85)]">
+      <svg
+        viewBox="0 0 600 230"
+        className="w-full h-56 sm:h-64"
+        role="img"
+        aria-label="Three-colour smooth glowing cryptocurrency wave chart"
+      >
+        <defs>
+          {(['green', 'red', 'gold'] as CandleTapColor[]).map((col) => {
+            const meta = getColorMeta(col);
+            return (
+              <linearGradient key={col} id={`mwArea-${col}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={meta.fill} stopOpacity="0.34" />
+                <stop offset="65%" stopColor={meta.fill} stopOpacity="0.08" />
+                <stop offset="100%" stopColor={meta.fill} stopOpacity="0" />
+              </linearGradient>
+            );
+          })}
+        </defs>
+
+        {/* Precision Market Grid Lines & Scale Labels */}
+        {[
+          { y: 36, label: '90%' },
+          { y: 80, label: '70%' },
+          { y: 124, label: '50%' },
+          { y: 168, label: '30%' },
+        ].map((row) => (
+          <g key={row.y}>
+            <line
+              x1="14"
+              y1={row.y}
+              x2="554"
+              y2={row.y}
+              stroke="rgba(245,183,38,0.11)"
+              strokeDasharray="4 5"
+            />
+            <text
+              x="560"
+              y={row.y + 3.5}
+              fill="#78716c"
+              fontSize="10"
+              fontFamily="monospace"
+            >
+              {row.label}
+            </text>
+          </g>
+        ))}
+
+        {/* Vertical Market Time Guides */}
+        {[128, 242, 356, 470].map((vx) => (
           <line
-            key={y}
-            x1="10"
-            y1={y}
-            x2="590"
-            y2={y}
-            stroke="rgba(255,255,255,0.06)"
-            strokeDasharray="4 4"
+            key={vx}
+            x1={vx}
+            y1="20"
+            x2={vx}
+            y2="216"
+            stroke="rgba(255,255,255,0.04)"
+            strokeDasharray="3 6"
           />
         ))}
 
-        {waves.map((w) => {
+        {/* Fluid Translucent Gradients & Glowing Curve Strokes */}
+        {waveShapes.map((w) => {
           const meta = getColorMeta(w.color);
-          const linePath = buildWavePath(w.peakLevel, w.phaseOffset, w.frequency);
-          const areaPath = `${linePath} L 590 212 L 10 212 Z`;
+          const isPicked = selectedChoice === w.color.toUpperCase();
           return (
             <g key={w.color}>
-              <path d={areaPath} fill={meta.fill} opacity="0.14" />
+              <path d={w.areaPath} fill={`url(#mwArea-${w.color})`} />
+              {/* Outer soft luminance aura */}
               <path
-                d={linePath}
+                d={w.linePath}
+                fill="none"
+                stroke={meta.glow}
+                strokeWidth={isPicked ? '9' : '6.5'}
+                strokeLinecap="round"
+                opacity="0.45"
+              />
+              {/* Crisp core wave curve */}
+              <path
+                d={w.linePath}
                 fill="none"
                 stroke={meta.stroke}
-                strokeWidth="3.5"
+                strokeWidth={isPicked ? '4.2' : '3.2'}
                 strokeLinecap="round"
-                style={{ filter: `drop-shadow(0 0 8px ${meta.glow})` }}
+              />
+              {/* Luminous Crest Beacon at Wave Peak */}
+              <circle
+                cx={w.highestPt.x}
+                cy={w.highestPt.y}
+                r="6.5"
+                fill={meta.fill}
+                opacity="0.32"
+              />
+              <circle
+                cx={w.highestPt.x}
+                cy={w.highestPt.y}
+                r="3.2"
+                fill="#ffffff"
+                stroke={meta.stroke}
+                strokeWidth="1.8"
               />
             </g>
           );
         })}
       </svg>
 
-      <div className="flex items-center justify-center gap-5 text-[11px] font-bold">
-        <span className="text-emerald-400">● GREEN WAVE</span>
-        <span className="text-red-400">● RED WAVE</span>
-        <span className="text-[#fde68a]">● GOLD WAVE</span>
-      </div>
-    </div>
-  );
-};
-
-const CryptoSurgeBoard: React.FC<{
-  coins: LiveChallengeCoinItem[];
-  activeSymbol: string;
-  onSelectTab: (sym: string) => void;
-  onPickCoin: (sym: string) => void;
-  selectedChoice: string | null;
-  submitting: boolean;
-  dailyReached: boolean;
-  windowLabel: string;
-  revealSummary: any;
-}> = ({
-  coins,
-  activeSymbol,
-  onSelectTab,
-  onPickCoin,
-  selectedChoice,
-  submitting,
-  dailyReached,
-  windowLabel,
-  revealSummary,
-}) => {
-  const activeCoin = coins.find((c) => c.symbol === activeSymbol) || coins[0];
-  if (!activeCoin) return null;
-
-  const curve = activeCoin.normalizedCurve?.length >= 2 ? activeCoin.normalizedCurve : [0, 0];
-  const minV = Math.min(...curve, -0.2);
-  const maxV = Math.max(...curve, 0.2);
-  const spanV = Math.max(0.05, maxV - minV);
-  const isUp = curve[curve.length - 1] >= curve[0];
-  const lineColor = isUp ? '#4ade80' : '#f87171';
-
-  const pathD = curve
-    .map((val, idx) => {
-      const x = 14 + (idx / Math.max(1, curve.length - 1)) * 572;
-      const y = 175 - ((val - minV) / spanV) * 145;
-      return `${idx === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
-    .join(' ');
-
-  return (
-    <div className="space-y-3">
-      {/* Selectable Real Crypto Pair Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {coins.map((c) => {
-          const active = c.symbol === activeCoin.symbol;
-          return (
-            <button
-              key={c.symbol}
-              type="button"
-              onClick={() => onSelectTab(c.symbol)}
-              className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
-                active
-                  ? 'bg-[#f5b726] text-black border-[#fde68a]'
-                  : 'bg-black/65 text-stone-200 border-stone-700 hover:border-[#f5b726]/60'
-              }`}
-            >
-              {c.pairLabel}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Live Inspected Coin Price & Real Curve Panel */}
-      <div className="rounded-xl bg-[#060503] border border-[#f5b726]/30 p-3.5 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-xs font-bold text-stone-300">{activeCoin.name} ({activeCoin.pairLabel})</div>
-            <div className="font-mono-tabular text-2xl font-black text-white">
-              {formatUsdPrice(activeCoin.price, activeCoin.priceDecimals)}
-            </div>
-          </div>
-          <div className="text-right text-[11px] font-mono-tabular">
-            <div className={activeCoin.change24h >= 0 ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
-              24H Context: {activeCoin.change24h >= 0 ? '+' : ''}
-              {activeCoin.change24h.toFixed(2)}%
-            </div>
-            <div className="text-stone-400">{windowLabel}</div>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold px-1">
+        <div className="flex items-center gap-4 flex-wrap">
+          <span className="inline-flex items-center gap-1.5 text-emerald-400">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#22c55e]" />
+            GREEN WAVE
+            {typeof revealSummary?.peaks?.green === 'number' && (
+              <span className="font-mono-tabular text-stone-300">({revealSummary.peaks.green}%)</span>
+            )}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-red-400">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-400 shadow-[0_0_8px_#ef4444]" />
+            RED WAVE
+            {typeof revealSummary?.peaks?.red === 'number' && (
+              <span className="font-mono-tabular text-stone-300">({revealSummary.peaks.red}%)</span>
+            )}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-[#fde68a]">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#f5b726] shadow-[0_0_8px_#f5b726]" />
+            GOLD WAVE
+            {typeof revealSummary?.peaks?.gold === 'number' && (
+              <span className="font-mono-tabular text-stone-300">({revealSummary.peaks.gold}%)</span>
+            )}
+          </span>
         </div>
-
-        <svg viewBox="0 0 600 190" className="w-full h-44" role="img" aria-label={`${activeCoin.symbol} live trend chart`}>
-          <line x1="14" y1="95" x2="586" y2="95" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 4" />
-          <path d={`${pathD} L 586 185 L 14 185 Z`} fill={lineColor} opacity="0.14" />
-          <path d={pathD} fill="none" stroke={lineColor} strokeWidth="3" strokeLinecap="round" />
-        </svg>
-      </div>
-
-      {Array.isArray(revealSummary?.rankings) && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px] font-mono-tabular">
-          {revealSummary.rankings.slice(0, 4).map((r: any, idx: number) => (
-            <div key={r.symbol} className="rounded-lg bg-black/60 border border-stone-800 px-2 py-1 flex items-center justify-between">
-              <span className="text-stone-300 font-bold">#{idx + 1} {r.symbol}</span>
-              <span className={r.change1h >= 0 ? 'text-emerald-400' : 'text-red-400'}>
-                {r.change1h >= 0 ? '+' : ''}{Number(r.change1h).toFixed(2)}%
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Coin Selection Buttons */}
-      <div className="grid grid-cols-3 sm:grid-cols-7 gap-2">
-        {coins.map((c) => {
-          const picked = selectedChoice === c.symbol;
-          return (
-            <button
-              key={c.symbol}
-              type="button"
-              disabled={submitting || dailyReached}
-              onClick={() => onPickCoin(c.symbol)}
-              className={`min-h-[46px] rounded-xl border font-extrabold text-xs tracking-wide transition-all cursor-pointer active:scale-95 disabled:opacity-50 ${
-                picked
-                  ? 'bg-[#f5b726] text-black border-white ring-2 ring-[#fde68a]'
-                  : 'bg-[#151109] hover:bg-[#1e170c] text-[#fde68a] border-[#f5b726]/45'
-              }`}
-            >
-              {c.symbol}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-};
-
-const MultiCryptoRaceBoard: React.FC<{
-  coins: LiveChallengeCoinItem[];
-  onPickCoin: (sym: string) => void;
-  selectedChoice: string | null;
-  submitting: boolean;
-  dailyReached: boolean;
-  windowLabel: string;
-  revealSummary: any;
-}> = ({
-  coins,
-  onPickCoin,
-  selectedChoice,
-  submitting,
-  dailyReached,
-  windowLabel,
-  revealSummary,
-}) => {
-  return (
-    <div className="space-y-3">
-      <div className="rounded-lg bg-black/55 border border-emerald-500/35 px-3 py-2 text-[11px] text-stone-300 flex flex-wrap items-center justify-between gap-2">
-        <span>
-          <strong className="text-emerald-300">Strongest Movement</strong> = highest upward % move over{' '}
-          <span className="text-white font-mono-tabular">{windowLabel}</span>
+        <span className="text-stone-400 font-normal">
+          Pick whichever glowing wave reaches highest
         </span>
-        <span className="text-stone-400">Tap any card to submit your pick</span>
       </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-        {coins.map((coin) => {
-          const curve = coin.normalizedCurve?.length >= 2 ? coin.normalizedCurve : [0, 0];
-          const minV = Math.min(...curve);
-          const maxV = Math.max(...curve);
-          const span = Math.max(0.01, maxV - minV);
-          const is24hUp = coin.change24h >= 0;
-          const isPicked = selectedChoice === coin.symbol;
-          const stroke = is24hUp ? '#4ade80' : '#f87171';
-
-          const sparkD = curve
-            .map((v, idx) => {
-              const x = 4 + (idx / Math.max(1, curve.length - 1)) * 132;
-              const y = 34 - ((v - minV) / span) * 28;
-              return `${idx === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-            })
-            .join(' ');
-
-          return (
-            <button
-              key={coin.symbol}
-              type="button"
-              disabled={submitting || dailyReached}
-              onClick={() => onPickCoin(coin.symbol)}
-              className={`rounded-xl border p-3 text-left transition-all cursor-pointer active:scale-98 disabled:opacity-50 space-y-2 ${
-                isPicked
-                  ? 'bg-[#1f1708] border-[#f5b726] ring-2 ring-[#fde68a]'
-                  : 'bg-[#070604] border-stone-800 hover:border-[#f5b726]/70'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-xs font-extrabold text-white">{coin.symbol} / USD</div>
-                  <div className="text-[10px] text-stone-400">{coin.name}</div>
-                </div>
-                <span
-                  className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold ${
-                    is24hUp
-                      ? 'bg-emerald-950/70 text-emerald-400 border border-emerald-500/40'
-                      : 'bg-red-950/70 text-red-400 border border-red-500/40'
-                  }`}
-                >
-                  {is24hUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                  {is24hUp ? '+' : ''}
-                  {coin.change24h.toFixed(2)}%
-                </span>
-              </div>
-
-              <div className="font-mono-tabular text-base font-black text-[#fde68a]">
-                {formatUsdPrice(coin.price, coin.priceDecimals)}
-              </div>
-
-              <div className="rounded-lg bg-black/70 border border-stone-800/80 px-1.5 py-1">
-                <svg viewBox="0 0 140 38" className="w-full h-9" aria-hidden="true">
-                  <path d={sparkD} fill="none" stroke={stroke} strokeWidth="2.2" strokeLinecap="round" />
-                </svg>
-              </div>
-
-              <div className="w-full rounded-lg bg-[#f5b726]/15 border border-[#f5b726]/45 py-1 text-center text-[11px] font-extrabold text-[#fde68a] uppercase">
-                Select {coin.symbol}
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {Array.isArray(revealSummary?.rankings) && (
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[10px] font-mono-tabular">
-          {revealSummary.rankings.map((r: any) => (
-            <div key={r.symbol} className="rounded-lg bg-black/60 border border-stone-800 px-2 py-1 text-center">
-              <div className="text-stone-300 font-bold">{r.symbol}</div>
-              <div className={r.change1h >= 0 ? 'text-emerald-400' : 'text-red-400'}>
-                {r.change1h >= 0 ? '+' : ''}{Number(r.change1h).toFixed(2)}%
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 };

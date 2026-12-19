@@ -35,8 +35,14 @@ import { MetallicBadge3D } from '../components/MetallicBadge3D';
 import { VerificationBadge } from '../components/IdentityVisuals';
 import { SectionMiniGuide } from '../components/SectionMiniGuide';
 import { playRewardChime } from '../lib/sound';
-import { CARD_VISUALS, DAILY_DAY_BACKGROUNDS, DAILY_GIFT_3D_IMG } from '../lib/cardVisuals';
+import {
+  CARD_VISUALS,
+  DAILY_DAY_BACKGROUNDS,
+  DAILY_GIFT_3D_IMG,
+  PEPE_CRYPTO_MASCOT_IMG,
+} from '../lib/cardVisuals';
 import { ChallengeCardsGrid, ChallengeDailyProgressItem } from '../components/ChallengeCardsGrid';
+import { CrtBalanceDisplay } from '../components/CrtBalanceDisplay';
 
 function formatCountdown(ms: number): string {
   const diffSec = Math.max(0, Math.floor(ms / 1000));
@@ -50,11 +56,15 @@ export const DailyRewardPage: React.FC = () => {
   const {
     user,
     firebaseUser,
+    liveCrtFormatted9,
     apiFetch,
     refreshSession,
     navigate,
     notify,
     iamSetupRequired,
+    demoMode,
+    rewardPulseKey,
+    lastRewardEvent,
     lagosTodayKey,
     nextDailyRewardCrt,
     nextDailyScheduleDay,
@@ -97,6 +107,13 @@ export const DailyRewardPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (demoMode) {
+      apiFetch('/api/user/daily-claims')
+        .then((res) => setPreviousClaims(res?.claims || []))
+        .catch(() => {})
+        .finally(() => setLoadingClaims(false));
+      return;
+    }
     if (!firebaseUser?.uid || iamSetupRequired) {
       setLoadingClaims(false);
       return;
@@ -117,10 +134,10 @@ export const DailyRewardPage: React.FC = () => {
           .catch(() => {})
       )
       .finally(() => setLoadingClaims(false));
-  }, [firebaseUser?.uid, user?.lastDailyClaimDate, iamSetupRequired, apiFetch]);
+  }, [firebaseUser?.uid, user?.lastDailyClaimDate, iamSetupRequired, demoMode, apiFetch]);
 
   useEffect(() => {
-    if (!firebaseUser?.uid || iamSetupRequired) return;
+    if ((!firebaseUser?.uid && !demoMode) || (iamSetupRequired && !demoMode)) return;
     apiFetch('/api/challenges/summary')
       .then((res) => {
         if (Array.isArray(res?.challenges)) {
@@ -132,7 +149,7 @@ export const DailyRewardPage: React.FC = () => {
         }
       })
       .catch(() => {});
-  }, [firebaseUser?.uid, iamSetupRequired, apiFetch]);
+  }, [firebaseUser?.uid, iamSetupRequired, demoMode, apiFetch]);
 
   const handleCollect = async () => {
     if (claiming || claimedToday) return;
@@ -154,7 +171,13 @@ export const DailyRewardPage: React.FC = () => {
           colors: ['#f5b726', '#fde68a', '#22c55e'],
         });
       }
-      await refreshSession();
+      if (!demoMode) {
+        await refreshSession();
+      } else {
+        apiFetch('/api/user/daily-claims')
+          .then((cRes) => setPreviousClaims(cRes?.claims || []))
+          .catch(() => {});
+      }
       notify(
         'success',
         `Collected +${awarded} CRT Daily Reward (Day ${dayNum} · ${streak}d streak)!`
@@ -225,7 +248,7 @@ export const DailyRewardPage: React.FC = () => {
                 7-Day Daily Rewards
               </h1>
               <p className="text-xs text-stone-300 mt-1">
-                Atomic server-time check-ins from +200 CRT up to +600 CRT · Resets daily at{' '}
+                Atomic server-time check-ins awarding an exact <strong className="text-[#fde68a]">+200 CRT</strong> per daily claim · Resets daily at{' '}
                 <strong className="text-white">00:00 {DAILY_RESET_TIMEZONE}</strong>
               </p>
             </div>
@@ -300,7 +323,7 @@ export const DailyRewardPage: React.FC = () => {
             <button
               type="button"
               onClick={handleCollect}
-              disabled={claiming || claimedToday || iamSetupRequired}
+              disabled={claiming || claimedToday || (iamSetupRequired && !demoMode)}
               className={`relative z-10 min-h-[48px] px-6 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
                 claimedToday
                   ? 'bg-emerald-950/75 border border-emerald-500/45 text-emerald-300 cursor-default'
@@ -326,7 +349,7 @@ export const DailyRewardPage: React.FC = () => {
           {/* 7-Day Progressive Streak Calendar with Distinct Realistic Visual Backgrounds */}
           <div>
             <h2 className="text-sm font-semibold text-stone-100 mb-3">
-              7-Day Reward Schedule (200 to 600 CRT) &amp; Market Challenge
+              7-Day Reward Schedule (+200 CRT Daily) &amp; CandleTap Challenge
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {DAILY_REWARD_SCHEDULE.map((item) => {
@@ -448,12 +471,12 @@ export const DailyRewardPage: React.FC = () => {
           </div>
 
           <p className="text-xs text-white border-t border-stone-800/90 pt-3 leading-relaxed">
-            Daily rewards follow the 7-day progression (+200, +250, +300, +400, +450, +500, +600 CRT) once per {DAILY_RESET_TIMEZONE} day using atomic Firestore <code className="text-white font-mono">dailyClaims</code> records, preserving prior claims and recording every reward in History.
+            Daily rewards award an exact <strong className="text-[#fde68a]">+200 CRT</strong> once per {DAILY_RESET_TIMEZONE} day across your 7-day streak cycle using atomic <code className="text-white font-mono">dailyClaims</code> protection, preserving prior claims and recording every reward in History.
           </p>
         </div>
       </div>
 
-      {/* NEW SECTION UNDERNEATH: MARKET CHALLENGES (Six Interactive Challenges) */}
+      {/* SECTION UNDERNEATH: MARKET CHALLENGES (Two Interactive Challenges) */}
       <ChallengeCardsGrid
         onSelectChallenge={navigate}
         statsByChallenge={challengeStats}
@@ -499,7 +522,7 @@ export const DailyRewardPage: React.FC = () => {
           </div>
         )}
       </div>
-      {/* Smooth Treasure Chest Daily Reward Celebration Modal (shown after verified server claim) */}
+      {/* Daily Reward Claimed Popup with Flanking Smiling Pepe-Style Characters */}
       {claimCelebration && (
         <div
           role="dialog"
@@ -507,103 +530,179 @@ export const DailyRewardPage: React.FC = () => {
           aria-label="Daily reward claimed celebration"
           className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
         >
-          <div className="relative max-w-sm w-full rounded-3xl bg-gradient-to-b from-[#1e1506] via-[#120d05] to-[#0a0804] border-2 border-[#f5b726]/80 p-6 text-center shadow-[0_0_55px_rgba(245,183,38,0.35)] overflow-hidden animate-celebrate-pop space-y-4">
-            {/* Ambient radial glow */}
+          <div className="relative flex items-center justify-center max-w-lg w-full">
+            {/* Left Smiling Pepe Character (balanced outer left flank, never overlaps box content) */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-64 h-64 rounded-full bg-[radial-gradient(circle,rgba(245,183,38,0.38)_0%,rgba(245,183,38,0)_70%)]"
-            />
-
-            <button
-              type="button"
-              onClick={() => setClaimCelebration(null)}
-              aria-label="Close reward celebration"
-              className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-black/60 border border-stone-700 text-stone-300 hover:text-white flex items-center justify-center cursor-pointer z-20"
+              className={`hidden sm:flex shrink-0 -mr-4 z-20 w-24 h-24 rounded-full p-[2px] bg-gradient-to-br from-[#fef08a] via-[#f5b726] to-[#78350f] shadow-[0_0_28px_rgba(245,183,38,0.5)] overflow-hidden ${
+                !user?.reducedMotion ? 'animate-side-mascot' : ''
+              }`}
             >
-              <X className="w-4 h-4" />
-            </button>
-
-            {/* Opening Treasure Box + Rising Gold Coins */}
-            <div className="relative h-32 flex items-center justify-center pt-2">
-              {!user?.reducedMotion &&
-                [
-                  { cx: '-42px', cy: '-66px', delay: '0s' },
-                  { cx: '44px', cy: '-68px', delay: '0.28s' },
-                  { cx: '-18px', cy: '-82px', delay: '0.52s' },
-                  { cx: '20px', cy: '-78px', delay: '0.78s' },
-                ].map((c, idx) => (
-                  <span
-                    key={idx}
-                    style={
-                      {
-                        '--cx': c.cx,
-                        '--cy': c.cy,
-                        animationDelay: c.delay,
-                      } as React.CSSProperties
-                    }
-                    className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-gradient-to-br from-[#fef9c3] via-[#f5b726] to-[#92400e] border border-[#fde68a] shadow-[0_0_12px_rgba(245,183,38,0.9)] animate-celebrate-coin"
-                  />
-                ))}
-
-              <svg viewBox="0 0 120 110" className="w-28 h-28 relative z-10 drop-shadow-[0_10px_22px_rgba(245,183,38,0.45)]" aria-hidden="true">
-                <defs>
-                  <linearGradient id="crChestBody" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stopColor="#92400e" />
-                    <stop offset="50%" stopColor="#b45309" />
-                    <stop offset="100%" stopColor="#451a03" />
-                  </linearGradient>
-                  <linearGradient id="crChestGold" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#fef08a" />
-                    <stop offset="55%" stopColor="#f5b726" />
-                    <stop offset="100%" stopColor="#b45309" />
-                  </linearGradient>
-                </defs>
-                {/* Golden light ray inside chest */}
-                <polygon points="24,52 96,52 108,16 12,16" fill="#fde047" opacity="0.22" />
-                {/* Overflowing gold coins */}
-                <circle cx="42" cy="52" r="9" fill="url(#crChestGold)" stroke="#fef9c3" strokeWidth="1.2" />
-                <circle cx="60" cy="48" r="10" fill="url(#crChestGold)" stroke="#fef9c3" strokeWidth="1.2" />
-                <circle cx="78" cy="52" r="9" fill="url(#crChestGold)" stroke="#fef9c3" strokeWidth="1.2" />
-                {/* Chest Base */}
-                <rect x="20" y="54" width="80" height="40" rx="7" fill="url(#crChestBody)" stroke="url(#crChestGold)" strokeWidth="3" />
-                <rect x="20" y="54" width="80" height="8" fill="url(#crChestGold)" opacity="0.9" />
-                <rect x="52" y="52" width="16" height="18" rx="3" fill="url(#crChestGold)" stroke="#451a03" strokeWidth="1.5" />
-                <circle cx="60" cy="61" r="2.6" fill="#451a03" />
-                {/* Opening Lid */}
-                <g className={user?.reducedMotion ? '' : 'animate-chest-lid'}>
-                  <path
-                    d="M18 50 C20 26, 100 26, 102 50 Z"
-                    fill="url(#crChestBody)"
-                    stroke="url(#crChestGold)"
-                    strokeWidth="3"
-                  />
-                  <rect x="54" y="31" width="12" height="18" rx="2" fill="url(#crChestGold)" />
-                </g>
-              </svg>
+              <img
+                src={PEPE_CRYPTO_MASCOT_IMG}
+                alt=""
+                className="w-full h-full rounded-full object-cover scale-x-[-1]"
+              />
             </div>
 
-            <div className="relative z-10 space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/80 border border-emerald-400/50 text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
-                Day {claimCelebration.dayNum} · {claimCelebration.streak}d Streak
+            {/* Black & Gold Reward Card */}
+            <div className="relative max-w-sm w-full rounded-3xl bg-gradient-to-b from-[#1e1506] via-[#120d05] to-[#0a0804] border-2 border-[#f5b726]/85 p-5 sm:p-6 text-center shadow-[0_0_55px_rgba(245,183,38,0.38)] overflow-hidden animate-celebrate-pop space-y-4 z-10">
+              {/* Ambient radial glow */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 w-64 h-64 rounded-full bg-[radial-gradient(circle,rgba(245,183,38,0.38)_0%,rgba(245,183,38,0)_70%)]"
+              />
+
+              <button
+                type="button"
+                onClick={() => setClaimCelebration(null)}
+                aria-label="Close reward celebration"
+                className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-black/60 border border-stone-700 text-stone-300 hover:text-white flex items-center justify-center cursor-pointer z-20"
+              >
+                <X className="w-4 h-4" />
+              </button>
+
+              {/* Opening Treasure Box + Flanking Mobile Characters + Rising Gold Coins */}
+              <div className="relative h-32 flex items-center justify-center pt-2 gap-3">
+                {/* Mobile Left Smiling Pepe (kept strictly beside chest, zero text overlap) */}
+                <div
+                  aria-hidden="true"
+                  className={`sm:hidden w-14 h-14 rounded-full p-[1.5px] bg-gradient-to-br from-[#fef08a] to-[#b45309] shadow-[0_0_18px_rgba(245,183,38,0.45)] overflow-hidden shrink-0 ${
+                    !user?.reducedMotion ? 'animate-side-mascot' : ''
+                  }`}
+                >
+                  <img
+                    src={PEPE_CRYPTO_MASCOT_IMG}
+                    alt=""
+                    className="w-full h-full rounded-full object-cover scale-x-[-1]"
+                  />
+                </div>
+
+                <div className="relative flex items-center justify-center">
+                  {!user?.reducedMotion &&
+                    [
+                      { cx: '-42px', cy: '-66px', delay: '0s' },
+                      { cx: '44px', cy: '-68px', delay: '0.28s' },
+                      { cx: '-18px', cy: '-82px', delay: '0.52s' },
+                      { cx: '20px', cy: '-78px', delay: '0.78s' },
+                    ].map((c, idx) => (
+                      <span
+                        key={idx}
+                        style={
+                          {
+                            '--cx': c.cx,
+                            '--cy': c.cy,
+                            animationDelay: c.delay,
+                          } as React.CSSProperties
+                        }
+                        className="pointer-events-none absolute top-10 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-gradient-to-br from-[#fef9c3] via-[#f5b726] to-[#92400e] border border-[#fde68a] shadow-[0_0_12px_rgba(245,183,38,0.9)] animate-celebrate-coin"
+                      />
+                    ))}
+
+                  <svg viewBox="0 0 120 110" className="w-28 h-28 relative z-10 drop-shadow-[0_10px_22px_rgba(245,183,38,0.45)]" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="crChestBody" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stopColor="#92400e" />
+                        <stop offset="50%" stopColor="#b45309" />
+                        <stop offset="100%" stopColor="#451a03" />
+                      </linearGradient>
+                      <linearGradient id="crChestGold" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#fef08a" />
+                        <stop offset="55%" stopColor="#f5b726" />
+                        <stop offset="100%" stopColor="#b45309" />
+                      </linearGradient>
+                    </defs>
+                    <polygon points="24,52 96,52 108,16 12,16" fill="#fde047" opacity="0.22" />
+                    <circle cx="42" cy="52" r="9" fill="url(#crChestGold)" stroke="#fef9c3" strokeWidth="1.2" />
+                    <circle cx="60" cy="48" r="10" fill="url(#crChestGold)" stroke="#fef9c3" strokeWidth="1.2" />
+                    <circle cx="78" cy="52" r="9" fill="url(#crChestGold)" stroke="#fef9c3" strokeWidth="1.2" />
+                    <rect x="20" y="54" width="80" height="40" rx="7" fill="url(#crChestBody)" stroke="url(#crChestGold)" strokeWidth="3" />
+                    <rect x="20" y="54" width="80" height="8" fill="url(#crChestGold)" opacity="0.9" />
+                    <rect x="52" y="52" width="16" height="18" rx="3" fill="url(#crChestGold)" stroke="#451a03" strokeWidth="1.5" />
+                    <circle cx="60" cy="61" r="2.6" fill="#451a03" />
+                    <g className={user?.reducedMotion ? '' : 'animate-chest-lid'}>
+                      <path
+                        d="M18 50 C20 26, 100 26, 102 50 Z"
+                        fill="url(#crChestBody)"
+                        stroke="url(#crChestGold)"
+                        strokeWidth="3"
+                      />
+                      <rect x="54" y="31" width="12" height="18" rx="2" fill="url(#crChestGold)" />
+                    </g>
+                  </svg>
+                </div>
+
+                {/* Mobile Right Smiling Pepe (kept strictly beside chest, zero text overlap) */}
+                <div
+                  aria-hidden="true"
+                  className={`sm:hidden w-14 h-14 rounded-full p-[1.5px] bg-gradient-to-br from-[#fef08a] to-[#b45309] shadow-[0_0_18px_rgba(245,183,38,0.45)] overflow-hidden shrink-0 ${
+                    !user?.reducedMotion ? 'animate-side-mascot' : ''
+                  }`}
+                  style={{ animationDelay: '0.35s' }}
+                >
+                  <img
+                    src={PEPE_CRYPTO_MASCOT_IMG}
+                    alt=""
+                    className="w-full h-full rounded-full object-cover"
+                  />
+                </div>
               </div>
-              <h2 className="font-display text-2xl font-bold text-[#fde68a]">
-                Daily Reward Claimed!
-              </h2>
-              <div className="font-mono-tabular text-4xl font-extrabold text-white drop-shadow-[0_2px_12px_rgba(245,183,38,0.45)]">
-                +{claimCelebration.amount} <span className="text-[#f5b726]">CRT</span>
+
+              <div className="relative z-10 space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/80 border border-emerald-400/50 text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
+                  Day {claimCelebration.dayNum} · {claimCelebration.streak}d Streak
+                </div>
+                <h2 className="font-display text-2xl font-bold text-[#fde68a]">
+                  Daily Reward Claimed!
+                </h2>
+                <div className="font-mono-tabular text-4xl font-extrabold text-white drop-shadow-[0_2px_12px_rgba(245,183,38,0.45)]">
+                  +{claimCelebration.amount} <span className="text-[#f5b726]">CRT</span>
+                </div>
+                <p className="text-xs text-emerald-300 font-semibold">
+                  Added to your balance
+                </p>
+
+                <div className="pt-1 flex justify-center">
+                  <div className="rounded-xl bg-black/70 border border-[#f5b726]/40 px-3 py-1.5 inline-flex flex-col items-center">
+                    <span className="text-[9px] uppercase tracking-wider text-stone-400">
+                      Updated Balance
+                    </span>
+                    <CrtBalanceDisplay
+                      formattedValue={liveCrtFormatted9}
+                      reducedMotion={Boolean(user?.reducedMotion)}
+                      rewardPulseKey={rewardPulseKey}
+                      lastRewardAmount={lastRewardEvent?.amountCrt || claimCelebration.amount}
+                      className="font-mono-tabular text-sm font-extrabold text-[#fde68a]"
+                      unitClassName="text-[11px] font-bold text-[#f5b726]"
+                      testId="daily-popup-crt-balance"
+                    />
+                  </div>
+                </div>
               </div>
-              <p className="text-xs text-emerald-300 font-semibold">
-                Added to your balance
-              </p>
+
+              <button
+                type="button"
+                onClick={() => setClaimCelebration(null)}
+                className="relative z-10 w-full py-3 rounded-xl bg-gradient-to-r from-[#f5b726] to-[#fde68a] text-black font-extrabold text-sm hover:brightness-110 cursor-pointer shadow-[0_6px_20px_rgba(245,183,38,0.35)]"
+              >
+                Continue Mining
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setClaimCelebration(null)}
-              className="relative z-10 w-full py-3 rounded-xl bg-gradient-to-r from-[#f5b726] to-[#fde68a] text-black font-extrabold text-sm hover:brightness-110 cursor-pointer shadow-[0_6px_20px_rgba(245,183,38,0.35)]"
+            {/* Right Smiling Pepe Character (balanced outer right flank, never overlaps box content) */}
+            <div
+              aria-hidden="true"
+              className={`hidden sm:flex shrink-0 -ml-4 z-20 w-24 h-24 rounded-full p-[2px] bg-gradient-to-br from-[#fef08a] via-[#f5b726] to-[#78350f] shadow-[0_0_28px_rgba(245,183,38,0.5)] overflow-hidden ${
+                !user?.reducedMotion ? 'animate-side-mascot' : ''
+              }`}
+              style={{ animationDelay: '0.35s' }}
             >
-              Continue Mining
-            </button>
+              <img
+                src={PEPE_CRYPTO_MASCOT_IMG}
+                alt=""
+                className="w-full h-full rounded-full object-cover"
+              />
+            </div>
           </div>
         </div>
       )}

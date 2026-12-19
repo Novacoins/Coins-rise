@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Brain,
   Calendar,
+  ChevronRight,
   Info,
   Pickaxe,
   Settings,
@@ -25,6 +27,7 @@ import {
 import { TierSymbol } from '../components/TierSymbol';
 import { InteractiveMiner, MinerPhase } from '../components/InteractiveMiner';
 import { MinerAvatarBadge, VerificationBadge } from '../components/IdentityVisuals';
+import { CrtBalanceDisplay } from '../components/CrtBalanceDisplay';
 import { playPickaxeStrike } from '../lib/sound';
 import { DAILY_GIFT_3D_IMG } from '../lib/cardVisuals';
 
@@ -78,6 +81,9 @@ export const HomePage: React.FC = () => {
     notify,
     syncUserFromServer,
     iamSetupRequired,
+    demoMode,
+    rewardPulseKey,
+    lastRewardEvent,
     plus5RemainingLabel,
     plus5ProgressPct,
     loading,
@@ -92,10 +98,12 @@ export const HomePage: React.FC = () => {
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [bursts, setBursts] = useState<StrikeBurst[]>([]);
   const [balancePulse, setBalancePulse] = useState(false);
+  const [depositFlash, setDepositFlash] = useState(false);
   const [liveBtcQuote, setLiveBtcQuote] = useState<{ price: number; change24h: number } | null>(null);
   const [candleIconError, setCandleIconError] = useState(false);
   const phaseTimersRef = useRef<number[]>([]);
   const balanceTargetRef = useRef<HTMLDivElement>(null);
+  const lastHandledTransferRef = useRef<number>(0);
 
   const clearPhaseTimers = () => {
     phaseTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -108,6 +116,15 @@ export const HomePage: React.FC = () => {
       setBursts([]);
     };
   }, []);
+
+  // Pulse balance bar whenever any unified reward (daily reward, challenge, tap, etc.) arrives
+  useEffect(() => {
+    if (!lastRewardEvent || lastRewardEvent.timestamp === lastHandledTransferRef.current) return;
+    lastHandledTransferRef.current = lastRewardEvent.timestamp;
+    setBalancePulse(true);
+    const t = window.setTimeout(() => setBalancePulse(false), 950);
+    return () => window.clearTimeout(t);
+  }, [lastRewardEvent]);
 
   // Optional live BTC market reference pill ONLY if CoinGecko API returns valid data
   useEffect(() => {
@@ -186,34 +203,43 @@ export const HomePage: React.FC = () => {
     clearPhaseTimers();
 
     const strikeId = now;
+    const contactX = 69;
+    const contactY = 72;
     setBursts((prev) => [
       ...prev.slice(-3),
       { id: strikeId, x: impactX, y: impactY, flyDx, flyDy, impacted: false, verified: false },
     ]);
 
-    // Multi-stage realistic digging choreography: Prepare -> Bend & Raise -> Strike Vein -> Sparks/Gold -> Recover
+    // 4-Stage Natural Digging Motion:
+    // Stage 1 (0ms): Pickaxe Raised -> Stage 2 (140ms): Smooth Downward Swing ->
+    // Stage 3 (290ms): Visible Contact with Gold Vein + Sparks/Fragments -> Stage 4 (490ms): Gradual Recovery -> Ready (670ms)
     setMinerPhase('windup');
+
+    const tSwing = window.setTimeout(() => {
+      setMinerPhase('swing');
+    }, 140);
 
     const tStrike = window.setTimeout(() => {
       setMinerPhase('strike');
+      setDepositFlash(true);
       playPickaxeStrike(soundEnabled);
-    }, 160);
-
-    const tImpact = window.setTimeout(() => {
       setBursts((prev) =>
-        prev.map((b) => (b.id === strikeId ? { ...b, impacted: true } : b))
+        prev.map((b) =>
+          b.id === strikeId ? { ...b, x: contactX, y: contactY, impacted: true } : b
+        )
       );
-    }, 240);
+    }, 290);
 
     const tRecover = window.setTimeout(() => {
+      setDepositFlash(false);
       setMinerPhase('recover');
-    }, 480);
+    }, 490);
 
     const tReady = window.setTimeout(() => {
       setMinerPhase('ready');
-    }, 740);
+    }, 670);
 
-    phaseTimersRef.current.push(tStrike, tImpact, tRecover, tReady);
+    phaseTimersRef.current.push(tSwing, tStrike, tRecover, tReady);
 
     const reqId = `${now}_${Math.random().toString(36).slice(2, 9)}`;
     try {
@@ -222,7 +248,7 @@ export const HomePage: React.FC = () => {
         body: JSON.stringify({ clientRequestId: reqId }),
       });
 
-      setCooldownUntil(Date.now() + TAP_COOLDOWN_MS);
+      setCooldownUntil(now + TAP_COOLDOWN_MS);
       if (res?.user) {
         syncUserFromServer(res.user);
       }
@@ -235,7 +261,7 @@ export const HomePage: React.FC = () => {
         window.setTimeout(() => {
           setBalancePulse(true);
           window.setTimeout(() => setBalancePulse(false), 850);
-        }, 760);
+        }, 560);
       }
 
       window.setTimeout(() => {
@@ -243,6 +269,7 @@ export const HomePage: React.FC = () => {
       }, 1150);
     } catch (err: any) {
       clearPhaseTimers();
+      setDepositFlash(false);
       setMinerPhase('ready');
       setBursts((prev) => prev.filter((b) => b.id !== strikeId));
       if (err?.code === 'TAP_COOLDOWN' || err?.code === 'DAILY_TAP_LIMIT') {
@@ -568,21 +595,32 @@ export const HomePage: React.FC = () => {
                 <CandlestickFallbackSvg />
               )}
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 relative">
               <div className="flex items-baseline gap-1.5 flex-wrap">
-                <span
-                  data-testid="live-crt-balance"
-                  className="font-mono-tabular text-[22px] sm:text-[28px] md:text-[32px] font-extrabold text-white tracking-tight leading-none"
-                >
-                  {loading && !user ? 'Loading…' : liveCrtFormatted9}
-                </span>
-                <span className="text-xs sm:text-sm font-extrabold text-[#f5b726] shrink-0">
-                  CRT
-                </span>
+                <CrtBalanceDisplay
+                  formattedValue={liveCrtFormatted9}
+                  loading={loading && !user}
+                  reducedMotion={reducedMotion}
+                  rewardPulseKey={rewardPulseKey}
+                  lastRewardAmount={lastRewardEvent?.amountCrt || 0}
+                />
+                {lastRewardEvent && balancePulse && !reducedMotion && (
+                  <span
+                    key={lastRewardEvent.timestamp}
+                    className="pointer-events-none inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950/90 border border-emerald-400/70 text-[11px] font-mono-tabular font-extrabold text-emerald-300 shadow-[0_0_14px_rgba(34,197,94,0.45)] animate-reward-transfer"
+                  >
+                    +{lastRewardEvent.amountCrt} CRT
+                  </span>
+                )}
               </div>
-              {iamSetupRequired && !user && (
+              {iamSetupRequired && !demoMode && !user && (
                 <div className="text-[10px] text-amber-300 leading-tight mt-0.5">
                   Sync paused: server IAM setup required on <code className="text-amber-200">coins-rise</code>.
+                </div>
+              )}
+              {demoMode && (
+                <div className="text-[10px] text-amber-300/90 leading-tight mt-0.5">
+                  Demo Mode · Local browser balance only
                 </div>
               )}
             </div>
@@ -645,8 +683,48 @@ export const HomePage: React.FC = () => {
           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 pointer-events-none" />
 
           {/* Realistic Human Miner positioned cleanly on cavern floor facing right gold vein */}
-          <div className="absolute left-[18%] sm:left-[24%] bottom-[7%] w-[46%] sm:w-[34%] h-[85%] pointer-events-none">
+          <div className="absolute left-[14%] sm:left-[21%] bottom-[7%] w-[48%] sm:w-[36%] h-[86%] pointer-events-none">
             <InteractiveMiner phase={minerPhase} reducedMotion={reducedMotion} />
+          </div>
+
+          {/* Reactive Gold Ore Deposit right at pickaxe contact point */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-[64%] sm:left-[61%] bottom-[8%] w-20 sm:w-24 h-12 transition-transform duration-150 ${
+              depositFlash && !reducedMotion
+                ? 'scale-105 brightness-135 translate-y-0.5'
+                : 'scale-100 brightness-100'
+            }`}
+          >
+            <svg viewBox="0 0 110 56" className="w-full h-full drop-shadow-[0_6px_14px_rgba(0,0,0,0.85)]">
+              <defs>
+                <linearGradient id="crOreRock" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stopColor="#57534e" />
+                  <stop offset="60%" stopColor="#292524" />
+                  <stop offset="100%" stopColor="#1c1917" />
+                </linearGradient>
+                <linearGradient id="crGoldVein" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stopColor="#fef08a" />
+                  <stop offset="50%" stopColor="#f5b726" />
+                  <stop offset="100%" stopColor="#b45309" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M12 52 L22 24 L48 12 L78 18 L98 34 L104 52 Z"
+                fill="url(#crOreRock)"
+                stroke="#44403c"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M36 26 L50 18 L66 25 L58 34 L42 36 Z"
+                fill="url(#crGoldVein)"
+              />
+              <path
+                d="M66 32 L78 27 L88 38 L72 42 Z"
+                fill="url(#crGoldVein)"
+              />
+              <circle cx="49" cy="24" r="3.5" fill="#fef9c3" opacity={depositFlash ? 0.95 : 0.45} />
+            </svg>
           </div>
 
           {/* Strike Rock Chips, Broken Gold Chunks, Dust Clouds, Gold Vein Flash & Verified +5 CRT */}
@@ -895,6 +973,56 @@ export const HomePage: React.FC = () => {
           {plus5RemainingLabel}
         </span>
       </section>
+
+      {/* 8. Daily Brain Challenge Discovery Card */}
+      {(() => {
+        const brainDoneToday = Boolean(user?.dailyBrainLastDate && user.dailyBrainLastDate === lagosTodayKey);
+        const brainStreak = user?.dailyBrainStreak || 0;
+        return (
+          <section id="home-daily-brain-challenge" aria-label="Daily Brain Challenge">
+            <button
+              type="button"
+              onClick={() => navigate('daily-brain-challenge')}
+              className={`w-full text-left rounded-xl border px-3 py-2.5 sm:px-4 sm:py-3 flex items-center justify-between gap-3 transition-all cursor-pointer group ${
+                brainDoneToday
+                  ? 'bg-gradient-to-r from-[#0e1510] via-[#0c0a07] to-[#120e07] border-emerald-500/45 hover:border-emerald-400'
+                  : 'bg-gradient-to-r from-[#191207] via-[#120e07] to-[#0c140e] border-[#f5b726]/60 hover:border-[#fde68a] shadow-[0_4px_18px_rgba(245,183,38,0.14)]'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#f5b726]/15 border border-[#f5b726]/55 flex items-center justify-center shrink-0">
+                  <Brain className="w-5 h-5 text-[#f5b726]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs sm:text-sm font-bold text-[#fde68a]">
+                      Daily Brain Challenge
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide border ${
+                        brainDoneToday
+                          ? 'bg-emerald-950/70 border-emerald-500/45 text-emerald-300'
+                          : 'bg-[#f5b726]/18 border-[#f5b726]/60 text-[#fde68a]'
+                      }`}
+                    >
+                      {brainDoneToday ? 'Completed Today' : 'Up to +50 CRT'}
+                    </span>
+                  </div>
+                  <div className="text-[10.5px] sm:text-xs text-stone-300 truncate mt-0.5">
+                    {brainDoneToday
+                      ? `Completed · ${brainStreak} day streak · View breakdown & come back tomorrow`
+                      : '5 timed crypto & finance questions · Score points & earn daily CRT'}
+                  </div>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#f5b726] text-black font-bold text-[11px] sm:text-xs shrink-0 group-hover:brightness-110">
+                <span>{brainDoneToday ? 'Review' : 'Play'}</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </span>
+            </button>
+          </section>
+        );
+      })()}
 
       {/* Full-Precision CRT & Estimate Policy Modal */}
       {precisionModalOpen && (

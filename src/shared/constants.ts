@@ -7,12 +7,9 @@ export type PageRoute =
   | 'daily-reward'
   | 'candletap'
   | 'market-challenges'
-  | 'challenge-market-pulse'
-  | 'challenge-candle-momentum'
+  | 'daily-brain-challenge'
   | 'challenge-three-colour-race'
-  | 'challenge-crypto-surge'
   | 'challenge-market-wave'
-  | 'challenge-multi-crypto-race'
   | 'achievement'
   | 'tasks'
   | 'mining-boost'
@@ -86,7 +83,7 @@ export const PLUS_5_THRESHOLD_DAYS = 37;
 export const PLUS_5_THRESHOLD_MS = PLUS_5_THRESHOLD_DAYS * 24 * 60 * 60 * 1000;
 export const TAP_REWARD_CRT = 5;
 export const TAP_REWARD_UNITS = 5_000_000_000_000n;
-export const TAP_COOLDOWN_MS = 1200;
+export const TAP_COOLDOWN_MS = 680;
 export const DAILY_TAP_LIMIT = 80;
 export const REFERRAL_COMMISSION_RATE = 0.05;
 export const MAX_COMMUNITY_IMAGES_PER_DAY = 3;
@@ -143,21 +140,11 @@ export interface CandleTapRoundSummary {
 
 export const MARKET_CHALLENGE_REWARD_CRT = 5;
 
-export type MarketChallengeId =
-  | 'market_pulse'
-  | 'candle_momentum'
-  | 'three_colour_race'
-  | 'crypto_surge'
-  | 'market_wave'
-  | 'multi_crypto_race';
+export type MarketChallengeId = 'three_colour_race' | 'market_wave';
 
 export type MarketChallengeRoute =
-  | 'challenge-market-pulse'
-  | 'challenge-candle-momentum'
   | 'challenge-three-colour-race'
-  | 'challenge-crypto-surge'
-  | 'challenge-market-wave'
-  | 'challenge-multi-crypto-race';
+  | 'challenge-market-wave';
 
 export interface MarketChallengeCryptoConfig {
   id: 'bitcoin' | 'ethereum' | 'solana' | 'ripple' | 'dogecoin' | 'binancecoin' | 'litecoin';
@@ -195,75 +182,21 @@ export interface MarketChallengeDef {
 
 export const MARKET_CHALLENGES_CATALOG: MarketChallengeDef[] = [
   {
-    id: 'market_pulse',
-    route: 'challenge-market-pulse',
-    title: 'Market Pulse Challenge',
-    shortTitle: 'Market Pulse',
-    shortDesc: 'Spot the colour holding the highest active candlestick on the live terminal.',
-    question: 'WHICH COLOUR HAS THE HIGHEST ACTIVE CANDLE?',
-    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
-    dailyLimit: 30,
-    dataMode: 'simulated',
-    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
-    accentHex: '#22c55e',
-    howToPlay: [
-      'Watch the solid Green, Red, and Gold candlesticks move across the terminal.',
-      'Locate which colour reaches the highest peak among the active glowing candles.',
-      'Tap GREEN, RED, or GOLD for instant verification and +5 CRT on a correct read.',
-    ],
-  },
-  {
-    id: 'candle_momentum',
-    route: 'challenge-candle-momentum',
-    title: 'Candle Momentum Challenge',
-    shortTitle: 'Candle Momentum',
-    shortDesc: 'Measure strongest upward body gain — not just the tallest wick.',
-    question: 'WHICH CANDLE HAS THE STRONGEST UPWARD MOMENTUM?',
-    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
-    dailyLimit: 30,
-    dataMode: 'simulated',
-    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
-    accentHex: '#f5b726',
-    howToPlay: [
-      'Upward momentum measures percentage body rise: (Close − Open) ÷ Open × 100.',
-      'Ignore thin top wicks alone — look for the colour group surging upward fastest.',
-      'Tap GREEN, RED, or GOLD to compare the server-verified momentum readout.',
-    ],
-  },
-  {
     id: 'three_colour_race',
     route: 'challenge-three-colour-race',
     title: 'Three-Colour Market Race',
     shortTitle: 'Three-Colour Race',
-    shortDesc: 'Track three vertical glowing market towers competing for first place.',
+    shortDesc: 'Track three glowing metallic Green, Red, and Gold crypto market columns competing live.',
     question: 'WHICH COLOUR IS LEADING THE MARKET?',
     rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
     dailyLimit: 30,
     dataMode: 'simulated',
-    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
+    dataNotice: 'Live Simulated Crypto Market Arena',
     accentHex: '#ef4444',
     howToPlay: [
-      'Observe the three animated Green, Red, and Gold glowing market strength towers.',
-      'Spot which colour tower holds the top position above the finish benchmark.',
-      'Tap GREEN, RED, or GOLD to settle the round immediately.',
-    ],
-  },
-  {
-    id: 'crypto_surge',
-    route: 'challenge-crypto-surge',
-    title: 'Crypto Price Surge Challenge',
-    shortTitle: 'Crypto Price Surge',
-    shortDesc: 'Compare live real-time coin trends and pick the top gainer.',
-    question: 'WHICH CRYPTO IS SURGING THE MOST?',
-    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
-    dailyLimit: 30,
-    dataMode: 'live',
-    dataNotice: 'Live Real Market Data (CoinGecko + Coinbase)',
-    accentHex: '#38bdf8',
-    howToPlay: [
-      'Switch between live cryptocurrency tabs (BTC, ETH, SOL, XRP, DOGE, BNB, LTC).',
-      'Inspect each coin’s real USD spot price and live trend chart over the active window.',
-      'Tap the cryptocurrency surging with the strongest upward percentage movement.',
+      'Watch the three glowing Green, Red, and Gold 3D crypto columns surge and pull back in real time.',
+      'Identify which colour column holds the strongest upward leadership against the gold benchmark.',
+      'Tap GREEN, RED, or GOLD to settle immediately and earn +5 CRT on a match.',
     ],
   },
   {
@@ -271,35 +204,17 @@ export const MARKET_CHALLENGES_CATALOG: MarketChallengeDef[] = [
     route: 'challenge-market-wave',
     title: 'Market Wave Challenge',
     shortTitle: 'Market Wave',
-    shortDesc: 'Read fluid multi-layer Green, Red, and Gold financial waves.',
+    shortDesc: 'Read fluid, glowing Green, Red, and Gold cryptocurrency price waves gliding smoothly.',
     question: 'WHICH MARKET WAVE IS AT THE HIGHEST POINT?',
     rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
     dailyLimit: 30,
     dataMode: 'simulated',
-    dataNotice: 'Simulated Visual Market Challenge (Entertainment)',
-    accentHex: '#a855f7',
+    dataNotice: 'Live Simulated Crypto Wave Terminal',
+    accentHex: '#f5b726',
     howToPlay: [
-      'Follow the three glowing Green, Red, and Gold liquidity waves gliding across the grid.',
-      'Identify which colour wave reaches the highest crest on the vertical scale.',
-      'Tap GREEN, RED, or GOLD for instant settlement and +5 CRT on a match.',
-    ],
-  },
-  {
-    id: 'multi_crypto_race',
-    route: 'challenge-multi-crypto-race',
-    title: 'Multi-Crypto Market Race',
-    shortTitle: 'Multi-Crypto Race',
-    shortDesc: 'Scan live sparklines across six major cryptocurrencies in real time.',
-    question: 'WHICH CRYPTOCURRENCY HAS THE STRONGEST PRICE MOVEMENT?',
-    rewardCrt: MARKET_CHALLENGE_REWARD_CRT,
-    dailyLimit: 30,
-    dataMode: 'live',
-    dataNotice: 'Live Real Market Data (CoinGecko + Coinbase)',
-    accentHex: '#10b981',
-    howToPlay: [
-      'Review real USD prices, directional arrows, and sparkline curves across all six market cards.',
-      'Strongest price movement means the highest upward percentage gain in the active observation window.',
-      'Select the leading cryptocurrency card to lock in your pick.',
+      'Follow the three flowing Green, Red, and Gold liquidity waves gliding smoothly across the grid.',
+      'Spot which colour wave peaks highest on the vertical market strength scale.',
+      'Tap GREEN, RED, or GOLD for instant verification and +5 CRT on a match.',
     ],
   },
 ];
@@ -321,6 +236,68 @@ export interface MarketChallengeRoundSummary {
   awardedCrt: number;
   resolvedAt: string;
   summaryText?: string;
+}
+
+export const BRAIN_CHALLENGE_QUESTION_COUNT = 5;
+export const BRAIN_CHALLENGE_BASE_CRT = 15;
+export const BRAIN_CHALLENGE_PER_CORRECT_CRT = 7;
+export const BRAIN_CHALLENGE_MAX_CRT =
+  BRAIN_CHALLENGE_BASE_CRT + BRAIN_CHALLENGE_QUESTION_COUNT * BRAIN_CHALLENGE_PER_CORRECT_CRT;
+
+export interface DailyBrainQuestionPublic {
+  id: string;
+  topic: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  prompt: string;
+  options: string[];
+  timeLimitSeconds: number;
+}
+
+export interface DailyBrainGradedAnswer {
+  questionId: string;
+  prompt: string;
+  options: string[];
+  selectedIndex: number;
+  correctIndex: number;
+  isCorrect: boolean;
+  explanation: string;
+  topic: string;
+}
+
+export interface DailyBrainResultSummary {
+  dateKey: string;
+  title: string;
+  theme: string;
+  score: number;
+  totalQuestions: number;
+  accuracyPct: number;
+  awardedCrt: number;
+  completedAt: string;
+  apiSource?: string;
+  gradedAnswers?: DailyBrainGradedAnswer[];
+}
+
+export interface DailyBrainChallengeTodayResponse {
+  dateKey: string;
+  timezone: string;
+  nextResetMs: number;
+  apiSource: 'gemini' | 'external_api';
+  title: string;
+  theme: string;
+  questionCount: number;
+  baseRewardCrt: number;
+  perCorrectCrt: number;
+  maxRewardCrt: number;
+  completedToday: boolean;
+  questions: DailyBrainQuestionPublic[];
+  todayResult: DailyBrainResultSummary | null;
+  history: DailyBrainResultSummary[];
+  stats: {
+    totalCompleted: number;
+    bestScore: number;
+    totalCrtEarned: number;
+    currentStreak: number;
+  };
 }
 
 export function isPrivatePreviewHost(urlOrHost: string): boolean {
@@ -625,23 +602,21 @@ export function computeServerAuthoritativeSettlement(params: {
   };
 }
 
-// Progressive 7-Day Daily Reward schedule (resets at Africa/Lagos midnight)
+// 7-Day Daily Reward schedule — exact +200 CRT per eligible daily claim (resets at Africa/Lagos midnight)
 export const DAILY_REWARD_CRT = 200;
 
 export const DAILY_REWARD_SCHEDULE = [
-  { day: 1, label: 'Day 1', amountCrt: 200, subtitle: 'Gold Vein Awakening' },
-  { day: 2, label: 'Day 2', amountCrt: 250, subtitle: 'ASIC Rig Surge' },
-  { day: 3, label: 'Day 3', amountCrt: 300, subtitle: 'Bullion Reserve' },
-  { day: 4, label: 'Day 4', amountCrt: 400, subtitle: 'Blockchain Node' },
-  { day: 5, label: 'Day 5', amountCrt: 450, subtitle: 'Market Momentum' },
-  { day: 6, label: 'Day 6', amountCrt: 500, subtitle: 'Deep Cavern Strike' },
-  { day: 7, label: 'Day 7', amountCrt: 600, subtitle: 'Treasury Vault Bonus' },
+  { day: 1, label: 'Day 1', amountCrt: DAILY_REWARD_CRT, subtitle: 'Gold Vein Awakening' },
+  { day: 2, label: 'Day 2', amountCrt: DAILY_REWARD_CRT, subtitle: 'ASIC Rig Surge' },
+  { day: 3, label: 'Day 3', amountCrt: DAILY_REWARD_CRT, subtitle: 'Bullion Reserve' },
+  { day: 4, label: 'Day 4', amountCrt: DAILY_REWARD_CRT, subtitle: 'Blockchain Node' },
+  { day: 5, label: 'Day 5', amountCrt: DAILY_REWARD_CRT, subtitle: 'Market Momentum' },
+  { day: 6, label: 'Day 6', amountCrt: DAILY_REWARD_CRT, subtitle: 'Deep Cavern Strike' },
+  { day: 7, label: 'Day 7', amountCrt: DAILY_REWARD_CRT, subtitle: 'Treasury Vault Bonus' },
 ];
 
-export function getDailyRewardForDay(dayNumber: number): number {
-  const safeDay = Number.isFinite(dayNumber) ? Math.max(1, Math.floor(dayNumber)) : 1;
-  const idx = (safeDay - 1) % DAILY_REWARD_SCHEDULE.length;
-  return DAILY_REWARD_SCHEDULE[idx]?.amountCrt ?? DAILY_REWARD_CRT;
+export function getDailyRewardForDay(_dayNumber: number): number {
+  return DAILY_REWARD_CRT;
 }
 
 // Exact 12 decorative candlesticks with pure single-tier colours:
@@ -963,6 +938,7 @@ export const LEFT_MENU_ITEMS: LeftMenuItem[] = [
   { id: 'profile', label: 'My Profile' },
   { id: 'history', label: 'History' },
   { id: 'daily-reward', label: 'Daily Reward' },
+  { id: 'daily-brain-challenge', label: 'Daily Brain Challenge' },
   { id: 'candletap', label: 'CandleTap Market Challenge' },
   { id: 'market-challenges', label: 'Market Challenges' },
   { id: 'achievement', label: 'Achievements' },

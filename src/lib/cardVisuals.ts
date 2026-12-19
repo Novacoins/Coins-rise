@@ -64,7 +64,8 @@ export function getLedgerCardVisual(eventType: string): { src: string; alt: stri
       return { src: CARD_VISUALS.treasureVault, alt: 'Daily reward treasure vault' };
     case 'candletap_reward':
     case 'market_challenge_reward':
-      return { src: CARD_VISUALS.financialCharts, alt: 'Interactive market challenge reward' };
+    case 'brain_challenge_reward':
+      return { src: CARD_VISUALS.financialCharts, alt: 'Interactive market and brain challenge reward' };
     case 'referral_commission':
       return { src: CARD_VISUALS.cryptoNetwork, alt: 'Referral network commission' };
     case 'achievement_reward':

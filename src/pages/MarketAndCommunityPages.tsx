@@ -55,10 +55,11 @@ export const CryptoMarketPage: React.FC = () => {
   const [loadingMarket, setLoadingMarket] = useState(true);
   const tvContainerRef = useRef<HTMLDivElement>(null);
 
-  const loadMarket = useCallback(async () => {
+  const loadMarket = useCallback(async (forceRefresh = false) => {
     setLoadingMarket(true);
     try {
-      const resp = await fetch(resolveApiUrl('/api/market/assets'));
+      const path = forceRefresh ? '/api/market/assets?refresh=1' : '/api/market/assets';
+      const resp = await fetch(resolveApiUrl(path));
       const data = await resp.json();
       setMarketData(data);
     } catch {
@@ -74,7 +75,7 @@ export const CryptoMarketPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadMarket();
+    loadMarket(false);
   }, [loadMarket]);
 
   // TradingView <tv-advanced-chart> Web Component gated by third-party widget consent
@@ -132,7 +133,7 @@ export const CryptoMarketPage: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={loadMarket}
+          onClick={() => loadMarket(true)}
           className="self-start sm:self-auto px-3.5 py-2 rounded-xl border border-[#f5b726]/40 text-xs font-semibold text-[#fde68a] hover:bg-[#f5b726]/10 flex items-center gap-1.5 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loadingMarket ? 'animate-spin' : ''}`} />
