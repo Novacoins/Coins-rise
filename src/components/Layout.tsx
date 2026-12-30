@@ -148,6 +148,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     lagosTodayKey,
     nextDailyRewardCrt,
     nextDailyScheduleDay,
+    isLocalMode,
+    notificationPermission,
+    requestBrowserNotificationPermission,
   } = useCoinsRise();
 
   const [notifOpen, setNotifOpen] = useState(false);
@@ -424,6 +427,38 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                     ))}
                   </div>
                 )}
+
+                <div className="mt-2.5 pt-2 border-t border-stone-800/80 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-stone-400">
+                    Browser Alerts:{' '}
+                    <strong
+                      className={
+                        notificationPermission === 'granted'
+                          ? 'text-emerald-300'
+                          : notificationPermission === 'denied'
+                          ? 'text-red-300'
+                          : 'text-stone-200'
+                      }
+                    >
+                      {notificationPermission === 'granted'
+                        ? 'Allowed'
+                        : notificationPermission === 'denied'
+                        ? 'Blocked in OS/Browser'
+                        : notificationPermission === 'unsupported'
+                        ? 'Not supported'
+                        : 'Not enabled'}
+                    </strong>
+                  </span>
+                  {notificationPermission === 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => requestBrowserNotificationPermission()}
+                      className="px-2 py-1 rounded-md bg-[#f5b726]/20 border border-[#f5b726]/55 text-[#fde68a] font-semibold cursor-pointer"
+                    >
+                      Allow
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -447,11 +482,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
         )}
 
-        {/* Offline Banner */}
+        {/* Honest Offline Notice (rewards require live server verification) */}
         {offline && (
-          <div className="bg-amber-950/90 border-b border-amber-500/40 px-4 py-2 text-xs text-amber-100 flex items-center justify-center gap-2">
-            <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>You appear offline. Automatic 24/7 mining continues via server time once reconnected.</span>
+          <div className="bg-[#1b1206] border-b border-amber-500/45 px-4 py-2 text-[11px] text-amber-100 flex items-center justify-center gap-2">
+            <WifiOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>You are offline — reconnect to sync your balance and claim server-verified rewards.</span>
           </div>
         )}
 
@@ -476,19 +511,18 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
         )}
 
-        {/* Render Free-Tier Wake-Up / Server Reconnect Notice */}
-        {!loading && !user && !offline && !iamSetupRequired && (
-          <div className="bg-[#161108] border-b border-amber-500/35 px-4 py-2.5 text-xs text-amber-100">
-            <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <span>
-                {connectionError
-                  ? connectionError
-                  : 'Connecting to the Coins Rise server… If the free backend was asleep, wake-up takes up to 50 seconds.'}
-              </span>
+        {/* Connection Error Notice with Retry (never falsely credits local rewards) */}
+        {!loading && connectionError && !offline && !iamSetupRequired && (
+          <div
+            role="alert"
+            className="bg-[#1f100b] border-b border-red-500/45 px-3 sm:px-5 py-2 text-[11px] text-red-100"
+          >
+            <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2">
+              <span className="leading-snug">{connectionError}</span>
               <button
                 type="button"
                 onClick={() => refreshSession()}
-                className="px-3 py-1 rounded-lg bg-[#f5b726] text-black font-bold text-[11px] hover:bg-[#fbbf24] self-start sm:self-auto cursor-pointer"
+                className="px-3 py-1 rounded-lg bg-[#f5b726] hover:bg-[#fbbf24] text-black font-bold text-[11px] whitespace-nowrap cursor-pointer shrink-0"
               >
                 Retry Connection
               </button>

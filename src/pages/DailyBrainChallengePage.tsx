@@ -53,6 +53,7 @@ export const DailyBrainChallengePage: React.FC = () => {
     lagosTodayKey,
     brainChallengeCache,
     setBrainChallengeCache,
+    connectionError,
   } = useCoinsRise();
 
   const matchingCache =
@@ -164,6 +165,11 @@ export const DailyBrainChallengePage: React.FC = () => {
       setLoading(false);
       return;
     }
+    if (!user?.uid && connectionError) {
+      setErrorMsg(connectionError);
+      setLoading(false);
+      return;
+    }
     if (matchingCache && Date.now() - matchingCache.fetchedAt < 2 * 60 * 1000) {
       setLoading(false);
       return;
@@ -176,7 +182,7 @@ export const DailyBrainChallengePage: React.FC = () => {
     };
     // Intentionally run once per mount/session change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [iamSetupRequired, user?.uid]);
+  }, [iamSetupRequired, user?.uid, connectionError]);
 
   // Live 1s countdown to next Africa/Lagos midnight
   useEffect(() => {

@@ -41,10 +41,255 @@ import {
 import { SectionMiniGuide } from '../components/SectionMiniGuide';
 import { MinerAvatarBadge, VerificationBadge } from '../components/IdentityVisuals';
 
+interface OhlcCandle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+const NativeCandlestickChart: React.FC<{
+  coinId: string;
+  label: string;
+  interval: string;
+}> = ({ coinId, label, interval }) => {
+  const [candles, setCandles] = useState<OhlcCandle[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [source, setSource] = useState('');
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+
+  const loadCandles = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const resp = await fetch(
+        resolveApiUrl(`/api/market/candles?coin=${encodeURIComponent(coinId)}&interval=${encodeURIComponent(interval)}`)
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !Array.isArray(data?.candles) || data.candles.length === 0) {
+        throw new Error(data?.message || 'Candlestick data temporarily unavailable.');
+      }
+      setCandles(data.candles);
+      setSource(String(data.source || 'market'));
+      setActiveIndex(data.candles.length - 1);
+    } catch (err: any) {
+      setCandles([]);
+      setError(err?.message || 'Unable to load candlestick data right now.');
+    } finally {
+      setLoading(false);
+    }
+  }, [coinId, interval]);
+
+  useEffect(() => {
+    void loadCandles();
+  }, [loadCandles]);
+
+  const width = 760;
+  const height = 300;
+  const padL = 12;
+  const padR = 72;
+  const padT = 18;
+  const padB = 26;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const { minPrice, maxPrice, range } = useMemo(() => {
+    if (!candles.length) return { minPrice: 0, maxPrice: 1, range: 1 };
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const c of candles) {
+      if (c.low < lo) lo = c.low;
+      if (c.high > hi) hi = c.high;
+    }
+    const pad = Math.max((hi - lo) * 0.08, hi * 0.002);
+    const min = lo - pad;
+    const max = hi + pad;
+    return { minPrice: min, maxPrice: max, range: Math.max(max - min, 0.000001) };
+  }, [candles]);
+
+  const priceToY = (p: number) => padT + ((maxPrice - p) / range) * plotH;
+  const formatPrice = (p: number) =>
+    p >= 1000
+      ? `$${p.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+      : p >= 1
+      ? `$${p.toFixed(2)}`
+      : `$${p.toFixed(4)}`;
+
+  const inspected = activeIndex !== null && candles[activeIndex] ? candles[activeIndex] : candles[candles.length - 1];
+  const stepX = candles.length > 0 ? plotW / candles.length : plotW;
+  const bodyW = Math.max(3, Math.min(11, stepX * 0.64));
+
+  if (loading) {
+    return (
+      <div className="w-full h-[360px] rounded-xl border border-stone-800 bg-[#0b0906] flex items-center justify-center text-xs text-stone-400">
+        Loading {label} candlestick data…
+      </div>
+    );
+  }
+
+  if (error || candles.length === 0) {
+    return (
+      <div className="w-full h-[320px] rounded-xl border border-amber-500/35 bg-[#120e08] p-5 flex flex-col items-center justify-center text-center gap-3">
+        <div className="text-sm font-bold text-amber-200">{label} Chart Unavailable</div>
+        <p className="text-xs text-stone-400 max-w-sm">{error || 'No candlestick bars returned.'}</p>
+        <button
+          type="button"
+          onClick={() => loadCandles()}
+          className="px-4 py-2 rounded-xl bg-[#f5b726] text-black text-xs font-bold cursor-pointer"
+        >
+          Retry Chart
+        </button>
+      </div>
+    );
+  }
+
+  const lastCandle = candles[candles.length - 1];
+  const firstCandle = candles[0];
+  const pctChange = firstCandle.open > 0 ? ((lastCandle.close - firstCandle.open) / firstCandle.open) * 100 : 0;
+
+  return (
+    <div className="w-full rounded-xl border border-stone-800/90 bg-gradient-to-b from-[#0f0c07] via-[#090806] to-[#070604] p-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-tabular">
+          <span className="font-bold text-[#fde68a]">{label}</span>
+          {inspected && (
+            <>
+              <span className="text-stone-400">
+                O <strong className="text-stone-200">{formatPrice(inspected.open)}</strong>
+              </span>
+              <span className="text-stone-400">
+                H <strong className="text-emerald-300">{formatPrice(inspected.high)}</strong>
+              </span>
+              <span className="text-stone-400">
+                L <strong className="text-red-300">{formatPrice(inspected.low)}</strong>
+              </span>
+              <span className="text-stone-400">
+                C <strong className="text-white">{formatPrice(inspected.close)}</strong>
+              </span>
+            </>
+          )}
+        </div>
+        <span
+          className={`font-mono-tabular font-bold ${
+            pctChange >= 0 ? 'text-emerald-400' : 'text-red-400'
+          }`}
+        >
+          {pctChange >= 0 ? '+' : ''}
+          {pctChange.toFixed(2)}%
+        </span>
+      </div>
+
+      <div className="w-full overflow-hidden">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full h-[290px] sm:h-[330px] select-none touch-pan-y"
+          role="img"
+          aria-label={`${label} candlestick chart`}
+        >
+          {/* Horizontal grid lines & price axis */}
+          {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+            const p = maxPrice - t * range;
+            const y = padT + t * plotH;
+            return (
+              <g key={t}>
+                <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#292524" strokeDasharray="3 4" strokeWidth="1" />
+                <text x={width - padR + 6} y={y + 4} fill="#a8a29e" fontSize="10.5" fontFamily="JetBrains Mono, monospace">
+                  {formatPrice(p)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Candlesticks */}
+          {candles.map((c, idx) => {
+            const cx = padL + idx * stepX + stepX / 2;
+            const bull = c.close >= c.open;
+            const fill = bull ? '#22c55e' : '#ef4444';
+            const wick = bull ? '#86efac' : '#fca5a5';
+            const yHigh = priceToY(c.high);
+            const yLow = priceToY(c.low);
+            const yOpen = priceToY(c.open);
+            const yClose = priceToY(c.close);
+            const bodyTop = Math.min(yOpen, yClose);
+            const bodyH = Math.max(2, Math.abs(yClose - yOpen));
+            const isSel = idx === activeIndex;
+
+            return (
+              <g
+                key={`${c.time}-${idx}`}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => setActiveIndex(idx)}
+                className="cursor-crosshair"
+              >
+                {isSel && (
+                  <line x1={cx} y1={padT} x2={cx} y2={height - padB} stroke="#f5b726" strokeOpacity="0.45" strokeDasharray="2 3" />
+                )}
+                <rect x={cx - stepX / 2} y={padT} width={stepX} height={plotH} fill="transparent" />
+                <line x1={cx} y1={yHigh} x2={cx} y2={yLow} stroke={wick} strokeWidth={isSel ? 1.8 : 1.2} />
+                <rect x={cx - bodyW / 2} y={bodyTop} width={bodyW} height={bodyH} rx="1" fill={fill} stroke={isSel ? '#fde68a' : 'none'} strokeWidth={isSel ? 1 : 0} />
+              </g>
+            );
+          })}
+
+          {/* Last price reference line */}
+          <line
+            x1={padL}
+            y1={priceToY(lastCandle.close)}
+            x2={width - padR}
+            y2={priceToY(lastCandle.close)}
+            stroke="#f5b726"
+            strokeOpacity="0.55"
+            strokeDasharray="4 4"
+          />
+
+          {/* Time labels */}
+          {[0, Math.floor((candles.length - 1) / 2), candles.length - 1].map((idx) => {
+            const c = candles[idx];
+            if (!c) return null;
+            const cx = padL + idx * stepX + stepX / 2;
+            const dt = new Date(c.time);
+            const lbl =
+              interval === 'D' || interval === 'W'
+                ? dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+                : dt.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+            return (
+              <text
+                key={`t-${idx}`}
+                x={cx}
+                y={height - 8}
+                textAnchor={idx === 0 ? 'start' : idx === candles.length - 1 ? 'end' : 'middle'}
+                fill="#78716c"
+                fontSize="10"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {lbl}
+              </text>
+            );
+          })}
+        </svg>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-stone-400">
+        <span>Built-in cross-browser candlestick chart ({source === 'coinbase' ? 'Coinbase Exchange' : source === 'coingecko' ? 'CoinGecko' : 'Live Feed'})</span>
+        {inspected && (
+          <span className="font-mono-tabular">
+            {new Date(inspected.time).toLocaleString()}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const CryptoMarketPage: React.FC = () => {
   const { platformConfig, thirdPartyWidgetsConsent, setThirdPartyWidgetsConsent, navigate } = useCoinsRise();
   const [selectedSymbol, setSelectedSymbol] = useState(TRADINGVIEW_SYMBOLS[0].symbol);
   const [interval, setIntervalVal] = useState('60');
+  const [chartMode, setChartMode] = useState<'tradingview' | 'native'>('native');
+  const [tvFailed, setTvFailed] = useState(false);
   const [marketData, setMarketData] = useState<{
     configured: boolean;
     setupRequired: boolean;
@@ -54,6 +299,11 @@ export const CryptoMarketPage: React.FC = () => {
   }>({ configured: false, setupRequired: false, assets: [] });
   const [loadingMarket, setLoadingMarket] = useState(true);
   const tvContainerRef = useRef<HTMLDivElement>(null);
+
+  const selectedEntry = useMemo(
+    () => TRADINGVIEW_SYMBOLS.find((s) => s.symbol === selectedSymbol) || TRADINGVIEW_SYMBOLS[0],
+    [selectedSymbol]
+  );
 
   const loadMarket = useCallback(async (forceRefresh = false) => {
     setLoadingMarket(true);
@@ -78,24 +328,40 @@ export const CryptoMarketPage: React.FC = () => {
     loadMarket(false);
   }, [loadMarket]);
 
-  // TradingView <tv-advanced-chart> Web Component gated by third-party widget consent
+  // TradingView <tv-advanced-chart> Web Component (optional mode with automatic fallback to Built-in Chart)
   useEffect(() => {
     const container = tvContainerRef.current;
-    if (!thirdPartyWidgetsConsent) {
+    if (chartMode !== 'tradingview' || !thirdPartyWidgetsConsent) {
       if (container) container.innerHTML = '';
       return;
     }
 
+    setTvFailed(false);
     const scriptId = 'tradingview-advanced-chart-wc';
-    if (!document.getElementById(scriptId)) {
+    let existingScript = document.getElementById(scriptId) as HTMLScriptElement | null;
+    if (!existingScript) {
       const s = document.createElement('script');
       s.id = scriptId;
       s.type = 'module';
       s.src = 'https://widgets.tradingview-widget.com/w/en/tv-advanced-chart.js';
+      s.onerror = () => {
+        setTvFailed(true);
+        setChartMode('native');
+      };
       document.head.appendChild(s);
+      existingScript = s;
     }
 
-    if (!container) return;
+    const fallbackTimer = window.setTimeout(() => {
+      if (typeof customElements === 'undefined' || !customElements.get('tv-advanced-chart')) {
+        setTvFailed(true);
+        setChartMode('native');
+      }
+    }, 5000);
+
+    if (!container) {
+      return () => window.clearTimeout(fallbackTimer);
+    }
     container.innerHTML = '';
 
     const chartEl = document.createElement('tv-advanced-chart');
@@ -106,7 +372,11 @@ export const CryptoMarketPage: React.FC = () => {
     chartEl.setAttribute('style', 'width:100%;height:420px;display:block;');
     chartEl.setAttribute('allow-symbol-change', 'true');
     container.appendChild(chartEl);
-  }, [selectedSymbol, interval, thirdPartyWidgetsConsent]);
+
+    return () => {
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [selectedSymbol, interval, thirdPartyWidgetsConsent, chartMode]);
 
   const featuredBtcEth = useMemo(
     () => marketData.assets.filter((a) => a.id === 'bitcoin' || a.id === 'ethereum'),
@@ -183,7 +453,44 @@ export const CryptoMarketPage: React.FC = () => {
           </div>
         </div>
 
-        {thirdPartyWidgetsConsent ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1 bg-[#141009] border border-stone-800 rounded-lg p-1">
+            <button
+              type="button"
+              onClick={() => setChartMode('native')}
+              className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                chartMode === 'native' ? 'bg-[#f5b726] text-black font-bold' : 'text-stone-400 hover:text-white'
+              }`}
+            >
+              Built-in Chart
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTvFailed(false);
+                setChartMode('tradingview');
+              }}
+              className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                chartMode === 'tradingview' ? 'bg-[#f5b726] text-black font-bold' : 'text-stone-400 hover:text-white'
+              }`}
+            >
+              TradingView Pro
+            </button>
+          </div>
+          {tvFailed && (
+            <span className="text-amber-300">
+              TradingView was blocked by this browser — switched automatically to Built-in Chart.
+            </span>
+          )}
+        </div>
+
+        {chartMode === 'native' ? (
+          <NativeCandlestickChart
+            coinId={selectedEntry.id}
+            label={selectedEntry.label}
+            interval={interval}
+          />
+        ) : thirdPartyWidgetsConsent ? (
           <>
             <div
               ref={tvContainerRef}
@@ -210,23 +517,23 @@ export const CryptoMarketPage: React.FC = () => {
                 External TradingView Widget Disabled
               </div>
               <p className="text-xs text-stone-300 leading-relaxed">
-                Third-party chart widgets are currently turned off in your Cookie &amp; Privacy settings. Live CoinGecko market cards below remain active using direct server caching.
+                Third-party chart widgets are currently turned off in your Cookie &amp; Privacy settings. Switch to Built-in Chart above for instant live candlesticks with zero external trackers.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => setThirdPartyWidgetsConsent(true)}
+                onClick={() => setChartMode('native')}
                 className="px-4 py-2 rounded-xl bg-[#f5b726] text-black text-xs font-bold cursor-pointer"
               >
-                Enable Chart Widgets
+                Use Built-in Chart
               </button>
               <button
                 type="button"
-                onClick={() => navigate('settings')}
+                onClick={() => setThirdPartyWidgetsConsent(true)}
                 className="px-4 py-2 rounded-xl border border-stone-700 text-stone-200 text-xs font-semibold cursor-pointer"
               >
-                Open Settings
+                Enable TradingView
               </button>
             </div>
           </div>
@@ -449,6 +756,7 @@ export const CommunityPage: React.FC = () => {
     refreshSession,
     navigate,
     iamSetupRequired,
+    connectionError,
     lagosTodayKey,
   } = useCoinsRise();
   const [messages, setMessages] = useState<any[]>([]);
@@ -550,7 +858,14 @@ export const CommunityPage: React.FC = () => {
       setLoading(false);
       return;
     }
-    if (!firebaseUser?.uid) return;
+    if (!firebaseUser?.uid) {
+      if (connectionError) {
+        setSyncChannel('paused');
+        setChatError(connectionError);
+        setLoading(false);
+      }
+      return;
+    }
 
     let cancelled = false;
     let sseController: AbortController | null = null;
@@ -653,7 +968,7 @@ export const CommunityPage: React.FC = () => {
       if (sseController) sseController.abort();
       if (sseReconnectTimer !== null) window.clearTimeout(sseReconnectTimer);
     };
-  }, [firebaseUser, iamSetupRequired, msgLimit, loadFeedFallback]);
+  }, [firebaseUser, iamSetupRequired, connectionError, msgLimit, loadFeedFallback]);
 
   useEffect(() => {
     if (!sortDropdownOpen) return;

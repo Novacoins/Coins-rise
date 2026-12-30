@@ -70,6 +70,7 @@ export const ProfilePage: React.FC = () => {
     linkWithEmail,
     signInExistingEmail,
     sendPasswordReset,
+    isLocalMode,
   } = useCoinsRise();
   const [nameInput, setNameInput] = useState(user?.displayName || '');
   const [saving, setSaving] = useState(false);
@@ -351,8 +352,8 @@ export const ProfilePage: React.FC = () => {
           </button>
         </div>
 
-        {/* 5 & 6: Interactive Mining Progress & Referral Summary Background Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {/* Interactive Mining Progress Card */}
+        <div className="grid grid-cols-1 gap-3">
           <button
             type="button"
             onClick={() => navigate('home', 'home-mining-progress')}
@@ -384,37 +385,6 @@ export const ProfilePage: React.FC = () => {
             <div className="relative z-10 text-[11px] text-stone-300 flex items-center justify-between gap-2">
               <span>Automatic upgrade to Plus 5 at Day 37</span>
               <span className="text-[#f5b726] font-semibold shrink-0">View →</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('referral')}
-            className="group relative overflow-hidden rounded-xl border border-[#f5b726]/40 hover:border-[#f5b726] p-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer space-y-1.5"
-          >
-            <img
-              src={PROFILE_CARD_VISUALS.referral}
-              alt=""
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-50 group-hover:scale-105 transition-transform duration-300"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/78 to-black/55"
-            />
-            <div className="relative z-10 flex items-center justify-between text-xs">
-              <span className="font-bold text-white flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-[#f5b726]" />
-                Referral Summary (5%)
-              </span>
-              <span className="text-[#f5b726] font-semibold">Open →</span>
-            </div>
-            <div className="relative z-10 text-xs text-stone-200 font-mono-tabular">
-              Code: <strong className="text-[#fde68a]">{user?.referralCode || 'CR------'}</strong>
-            </div>
-            <div className="relative z-10 text-[11px] text-stone-300">
-              {user?.invitedCount || 0} invited · {user?.successfulReferrals || 0} qualified ·{' '}
-              {formatCrt(user?.totalReferralEarnings || 0, 4)} CRT commission
             </div>
           </button>
         </div>
@@ -558,50 +528,6 @@ export const ProfilePage: React.FC = () => {
               Choose Avatar
             </button>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-            <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 px-3.5 py-2.5">
-              <span className="flex items-center gap-2 text-stone-200 font-medium">
-                <Bell className="w-4 h-4 text-[#f5b726]" />
-                Notification Alerts
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  updatePreferences({
-                    notificationsEnabled: !(user?.notificationsEnabled ?? true),
-                  })
-                }
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                  user?.notificationsEnabled ?? true
-                    ? 'bg-[#f5b726] text-black'
-                    : 'bg-stone-800 text-stone-300'
-                }`}
-              >
-                {user?.notificationsEnabled ?? true ? 'On' : 'Off'}
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between rounded-xl bg-black/40 border border-stone-800 px-3.5 py-2.5">
-              <span className="flex items-center gap-2 text-stone-200 font-medium">
-                <Volume2 className="w-4 h-4 text-[#f5b726]" />
-                Mining Sound Cues
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  updatePreferences({ soundEnabled: !(user?.soundEnabled ?? true) })
-                }
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                  user?.soundEnabled ?? true
-                    ? 'bg-[#f5b726] text-black'
-                    : 'bg-stone-800 text-stone-300'
-                }`}
-              >
-                {user?.soundEnabled ?? true ? 'On' : 'Muted'}
-              </button>
-            </div>
-          </div>
         </div>
 
         {/* Account Security & Cross-Browser Recovery (Google + Email/Password Linking) */}
@@ -651,9 +577,15 @@ export const ProfilePage: React.FC = () => {
                   </strong>
                 </div>
                 <div className="font-mono-tabular text-[10px] text-stone-500 truncate">
-                  UID: {firebaseUser?.uid || 'Connecting…'}
+                  UID: {firebaseUser?.uid || user?.uid || 'Local Session'}
                 </div>
               </div>
+
+              {isLocalMode && (
+                <div className="rounded-lg bg-sky-950/35 border border-sky-400/35 px-3 py-2 text-[11px] text-sky-100 leading-relaxed">
+                  Local browser storage is separate for each browser and device. Link and sync your cloud account when Firebase is connected to protect your balance and unlock payouts.
+                </div>
+              )}
 
               {accountAuthStatus && (
                 <div

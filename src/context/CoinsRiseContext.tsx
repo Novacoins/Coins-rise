@@ -175,6 +175,10 @@ interface CoinsRiseContextValue {
   linkWithEmail: (email: string, password: string) => Promise<boolean>;
   signInExistingEmail: (email: string, password: string) => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<boolean>;
+  isLocalMode: boolean;
+  storageMode: 'firebase' | 'local';
+  notificationPermission: NotificationPermission | 'unsupported';
+  requestBrowserNotificationPermission: () => Promise<NotificationPermission | 'unsupported'>;
   brainChallengeCache: {
     uid: string;
     dateKey: string;
@@ -246,6 +250,14 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   } | null>(null);
   const [connectionError, setConnectionError] = useState('');
   const [offline, setOffline] = useState(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+  const [storageMode] = useState<'firebase' | 'local'>('firebase');
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
   const [currentRoute, setCurrentRoute] = useState<PageRoute>('home');
   const [menuOpen, setMenuOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
@@ -362,8 +374,35 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => clearInterval(timer);
   }, []);
 
+  const requestBrowserNotificationPermission = useCallback(async (): Promise<
+    NotificationPermission | 'unsupported'
+  > => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotificationPermission('unsupported');
+      return 'unsupported';
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setNotificationPermission(perm);
+      return perm;
+    } catch {
+      const perm = Notification.permission;
+      setNotificationPermission(perm);
+      return perm;
+    }
+  }, []);
+
   const apiFetch = useCallback(
     async <T = any>(path: string, init: RequestInit = {}): Promise<T> => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const offlineErr = new Error(
+          'You appear to be offline. Connect to the internet to sync your Coins Rise balance and claim rewards.'
+        );
+        (offlineErr as any).code = 'OFFLINE';
+        (offlineErr as any).isTransient = true;
+        throw offlineErr;
+      }
+
       const currentUser = auth.currentUser || (await ensureAnonymousSession());
       const token = await currentUser.getIdToken();
       const headers = new Headers(init.headers || {});
@@ -412,9 +451,10 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             'BRAIN_CHALLENGE_UNAVAILABLE',
             'BRAIN_CHALLENGE_NOT_CONFIGURED',
             'BRAIN_CHALLENGE_RATE_LIMITED',
+            'REDEMPTION_SETUP_REQUIRED',
           ]);
           if (!skipRetryErrors.has(String(peek?.error || '')) && !init.signal?.aborted) {
-            await new Promise((r) => setTimeout(r, 2500));
+            await new Promise((r) => setTimeout(r, 2000));
             if (!init.signal?.aborted) {
               resp = await performRequest();
             }
@@ -422,7 +462,7 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       } catch (err: any) {
         if (err?.isTransient && canRetryColdStart && !init.signal?.aborted) {
-          await new Promise((r) => setTimeout(r, 2500));
+          await new Promise((r) => setTimeout(r, 1500));
           resp = await performRequest();
         } else {
           throw err;
@@ -503,6 +543,13 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [mergeMonotonicUser, triggerRewardTransfer]);
 
   const refreshSession = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setConnectionError(
+        'You are offline. Reconnect to the internet to sync your Coins Rise account and claim rewards.'
+      );
+      setLoading(false);
+      return;
+    }
     try {
       const pendingRef = captureUrlReferralParam();
       const deviceId = getOrCreateBrowserDeviceId();
@@ -584,60 +631,90 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         localStorage.removeItem(PENDING_REF_STORAGE_KEY);
       }
     } catch (err: any) {
-      if (err?.code === 'IAM_SETUP_REQUIRED') {
-        setIamSetupRequired(true);
-        setIamErrorMessage(err.message);
-        setConnectionError('');
-      } else {
-        setConnectionError(
-          err?.message || 'Unable to connect to the live Coins Rise server. Please retry.'
-        );
+      const code = String(err?.code || '');
+      if (code !== 'IAM_SETUP_REQUIRED') {
+        const msg =
+          code === 'auth/unauthorized-domain'
+            ? 'This domain is not yet added to Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains.'
+            : code === 'auth/operation-not-allowed'
+            ? 'Anonymous sign-in is disabled in Firebase Authentication. Enable Anonymous sign-in in Firebase Console.'
+            : err?.message ||
+              'Unable to reach the Coins Rise server right now. Rewards are paused until the connection is restored.';
+        setConnectionError(msg);
       }
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, notify]);
+  }, [apiFetch, mergeMonotonicUser, notify]);
 
   // Capture any ?ref=CODE immediately on mount before auth completes
   useEffect(() => {
     captureUrlReferralParam();
   }, []);
 
-  // Boot Firebase Auth & connection test
+  // Boot Firebase Auth directly for every browser/device (automatic guest anonymous session)
   useEffect(() => {
-    testFirestoreConnection();
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser) {
-        lastAuthUidRef.current = null;
-        try {
-          await ensureAnonymousSession();
-        } catch (err: any) {
-          console.error('Anonymous sign-in error:', err);
+    testFirestoreConnection().catch(() => {});
+    let unsub = () => {};
+    try {
+      unsub = onAuthStateChanged(
+        auth,
+        async (fbUser) => {
+          if (!fbUser) {
+            lastAuthUidRef.current = null;
+            try {
+              await ensureAnonymousSession();
+            } catch (authErr: any) {
+              const code = String(authErr?.code || '');
+              setConnectionError(
+                code === 'auth/unauthorized-domain'
+                  ? 'This website domain is not yet listed under Firebase Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains.'
+                  : code === 'auth/operation-not-allowed'
+                  ? 'Anonymous authentication is disabled in Firebase Console. Enable it under Authentication → Sign-in method.'
+                  : authErr?.message ||
+                    'Unable to initialize secure Coins Rise session. Please check your connection and retry.'
+              );
+              setAuthReady(true);
+              setLoading(false);
+            }
+            return;
+          }
+          const uidChanged = lastAuthUidRef.current !== null && lastAuthUidRef.current !== fbUser.uid;
+          lastAuthUidRef.current = fbUser.uid;
+          setFirebaseUser(fbUser);
+          setAuthReady(true);
+          if (!sessionInitializedRef.current || uidChanged) {
+            sessionInitializedRef.current = true;
+            if (uidChanged) {
+              setUser(null);
+              setLastRewardEvent(null);
+              lastRewardTriggerRef.current = null;
+              brainChallengeCacheRef.current = null;
+              setBrainChallengeCacheState(null);
+              setLoading(true);
+            }
+            await refreshSession();
+          }
+        },
+        (authErr: any) => {
           setConnectionError(
-            err?.message || 'Firebase authentication could not initialize. Please retry.'
+            authErr?.message ||
+              'Authentication service is temporarily unavailable. Please tap Retry.'
           );
+          setAuthReady(true);
           setLoading(false);
         }
-        return;
-      }
-      const uidChanged = lastAuthUidRef.current !== null && lastAuthUidRef.current !== fbUser.uid;
-      lastAuthUidRef.current = fbUser.uid;
-      setFirebaseUser(fbUser);
+      );
+    } catch (err: any) {
+      setConnectionError(
+        err?.message || 'Unable to start Firebase authentication. Please refresh or tap Retry.'
+      );
       setAuthReady(true);
-      if (!sessionInitializedRef.current || uidChanged) {
-        sessionInitializedRef.current = true;
-        if (uidChanged) {
-          setUser(null);
-          setLastRewardEvent(null);
-          lastRewardTriggerRef.current = null;
-          brainChallengeCacheRef.current = null;
-          setBrainChallengeCacheState(null);
-          setLoading(true);
-        }
-        await refreshSession();
-      }
-    });
-    return () => unsub();
+      setLoading(false);
+    }
+    return () => {
+      unsub();
+    };
   }, [refreshSession]);
 
   // Listen to notifications & live user profile doc from Firestore for cross-device sync
@@ -787,7 +864,9 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         localStorage.setItem('coinsrise_tour_done_v1', 'true');
       }
       setUser((prev) => (prev ? { ...prev, ...patch } : prev));
-      if (!firebaseUser?.uid || iamSetupRequired) return;
+      if (!firebaseUser?.uid || iamSetupRequired) {
+        return;
+      }
       const userPath = `users/${firebaseUser.uid}`;
       try {
         await updateDoc(doc(db, userPath), {
@@ -1212,6 +1291,10 @@ export const CoinsRiseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     linkWithEmail,
     signInExistingEmail,
     sendPasswordReset,
+    isLocalMode: false,
+    storageMode: 'firebase',
+    notificationPermission,
+    requestBrowserNotificationPermission,
     brainChallengeCache,
     setBrainChallengeCache,
     preloadBrainChallenge,

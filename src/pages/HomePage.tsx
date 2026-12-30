@@ -31,17 +31,22 @@ import { CinematicMarketChartIcon } from '../components/CinematicMarketChartIcon
 import { playPickaxeStrike } from '../lib/sound';
 import { DAILY_GIFT_3D_IMG } from '../lib/cardVisuals';
 
-const CRT_BALANCE_CANDLE_ICON_URL =
-  'https://i.postimg.cc/RZvFcRVY/file-00000000026081f4b7f2e86bfc7fddc7.png';
-
 const CandlestickFallbackSvg: React.FC = () => (
-  <svg viewBox="0 0 36 36" className="w-7 h-7" aria-hidden="true">
-    <rect x="7" y="18" width="4" height="8" rx="1" fill="#ef4444" />
-    <line x1="9" y1="15" x2="9" y2="28" stroke="#fca5a5" strokeWidth="1.2" />
-    <rect x="16" y="13" width="4.5" height="12" rx="1" fill="#22c55e" />
-    <line x1="18.25" y1="10" x2="18.25" y2="27" stroke="#86efac" strokeWidth="1.2" />
-    <rect x="25" y="7" width="5" height="17" rx="1" fill="#f5b726" />
-    <line x1="27.5" y1="4.5" x2="27.5" y2="27" stroke="#fde68a" strokeWidth="1.2" />
+  <svg viewBox="0 0 36 36" className="w-8 h-8" aria-hidden="true">
+    <defs>
+      <linearGradient id="crBadgeBg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#1c1406" />
+        <stop offset="100%" stopColor="#090704" />
+      </linearGradient>
+    </defs>
+    <rect width="36" height="36" rx="18" fill="url(#crBadgeBg)" />
+    <line x1="9" y1="15" x2="9" y2="29" stroke="#fca5a5" strokeWidth="1.3" strokeLinecap="round" />
+    <rect x="6.8" y="18.5" width="4.4" height="7.5" rx="1" fill="#ef4444" />
+    <line x1="18" y1="10.5" x2="18" y2="27.5" stroke="#86efac" strokeWidth="1.3" strokeLinecap="round" />
+    <rect x="15.7" y="13.5" width="4.6" height="11" rx="1" fill="#22c55e" />
+    <line x1="27" y1="5.5" x2="27" y2="26.5" stroke="#fde68a" strokeWidth="1.3" strokeLinecap="round" />
+    <rect x="24.5" y="8" width="5" height="15.5" rx="1" fill="#f5b726" />
+    <path d="M6.5 23 L14.5 16.5 L20.5 18.5 L29.5 8.5" fill="none" stroke="#fef08a" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
@@ -101,7 +106,6 @@ export const HomePage: React.FC = () => {
   const [balancePulse, setBalancePulse] = useState(false);
   const [depositFlash, setDepositFlash] = useState(false);
   const [liveBtcQuote, setLiveBtcQuote] = useState<{ price: number; change24h: number } | null>(null);
-  const [candleIconError, setCandleIconError] = useState(false);
   const phaseTimersRef = useRef<number[]>([]);
   const balanceTargetRef = useRef<HTMLDivElement>(null);
   const lastHandledTransferRef = useRef<number>(0);
@@ -608,19 +612,9 @@ export const HomePage: React.FC = () => {
 
         <div className="flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-            {/* Single clean circular gold ring around candlestick badge */}
+            {/* Single clean circular gold ring around bundled SVG candlestick badge (zero external image failures) */}
             <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-full border-2 border-[#f5b726]/85 bg-[#0b0804] overflow-hidden flex items-center justify-center shrink-0 shadow-[0_0_14px_rgba(245,183,38,0.34)]">
-              {!candleIconError ? (
-                <img
-                  src={CRT_BALANCE_CANDLE_ICON_URL}
-                  alt="Coins Rise candlestick badge"
-                  referrerPolicy="no-referrer"
-                  onError={() => setCandleIconError(true)}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <CandlestickFallbackSvg />
-              )}
+              <CandlestickFallbackSvg />
             </div>
             <div className="min-w-0 flex-1 relative">
               <div className="relative flex items-baseline gap-1.5 whitespace-nowrap min-h-[28px] sm:min-h-[34px]">

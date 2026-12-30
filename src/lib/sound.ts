@@ -1,17 +1,43 @@
 // Web Audio API synthesizer for responsive mining pickaxe & reward sounds
 
 let audioCtx: AudioContext | null = null;
+let unlockRegistered = false;
+
+function registerAudioUnlock() {
+  if (typeof window === 'undefined' || unlockRegistered) return;
+  unlockRegistered = true;
+  const unlock = () => {
+    try {
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    } catch {
+      // Respect browser autoplay / device sound rules
+    }
+    window.removeEventListener('pointerdown', unlock);
+    window.removeEventListener('touchstart', unlock);
+    window.removeEventListener('keydown', unlock);
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('touchstart', unlock, { passive: true });
+  window.addEventListener('keydown', unlock, { passive: true });
+}
 
 function getAudioCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  if (!audioCtx) {
-    const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-    if (Ctx) audioCtx = new Ctx();
+  registerAudioUnlock();
+  try {
+    if (!audioCtx) {
+      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+      if (Ctx) audioCtx = new Ctx();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  } catch {
+    return null;
   }
-  if (audioCtx && audioCtx.state === 'suspended') {
-    audioCtx.resume().catch(() => {});
-  }
-  return audioCtx;
 }
 
 export function playPickaxeStrike(enabled: boolean) {

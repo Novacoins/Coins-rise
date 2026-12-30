@@ -98,6 +98,18 @@ export const CANDLETAP_OBSERVE_MS = 5000;
 export const CANDLETAP_SETTLE_WINDOW_MS = 5000;
 export const THIRD_PARTY_WIDGET_CONSENT_KEY = 'coinsrise_third_party_widgets_consent_v1';
 
+// PayPal Redemption Policy (server-verified only; local browser balances cannot authorize payouts)
+export const MINIMUM_REDEEM_CRT = 10_000;
+export const MINIMUM_REDEEM_UNITS = 10_000_000_000_000_000n;
+export type RedemptionMethod = 'paypal_bank' | 'paypal_gift_card';
+export type RedemptionStatus =
+  | 'Pending'
+  | 'Under Review'
+  | 'Approved'
+  | 'Processing'
+  | 'Completed'
+  | 'Rejected';
+
 export type CandleTapColor = 'green' | 'red' | 'gold';
 export type CandleTapDirection = CandleTapColor | 'up' | 'down';
 

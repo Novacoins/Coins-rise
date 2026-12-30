@@ -1,21 +1,27 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   ArrowUpCircle,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   FileText,
+  Gift,
   Globe,
   History,
   Info,
   Landmark,
   Lock,
+  Mail,
   MessageCircle,
+  RefreshCw,
   Rocket,
   Send,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
   Users,
@@ -38,12 +44,18 @@ import {
   computeIllustrativeUsdEstimate,
   formatCommissionCrt,
   formatCrt,
+  MINIMUM_REDEEM_CRT,
+  RedemptionMethod,
+  RedemptionStatus,
   resolvePublicReferralBaseUrl,
   TIER_CONFIG,
 } from '../shared/constants';
 import { TierSymbol } from '../components/TierSymbol';
 import { SectionMiniGuide } from '../components/SectionMiniGuide';
 import { CARD_VISUALS, getLedgerCardVisual } from '../lib/cardVisuals';
+import paypalBankImg from '../assets/images/paypal_bank_card_1798581583925.jpg';
+import paypalGiftImg from '../assets/images/paypal_gift_card_1798581584313.jpg';
+import crtMedallionImg from '../assets/images/crt_gold_medallion_1798581585303.jpg';
 
 export const ReferralPage: React.FC = () => {
   const { user, firebaseUser, integrations, apiFetch, refreshSession, notify, iamSetupRequired } =
@@ -663,274 +675,832 @@ export const UpgradePage: React.FC = () => {
   );
 };
 
+const EMAIL_VALIDATION_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+const REDEMPTION_STATUS_STYLES: Record<RedemptionStatus, string> = {
+  Pending: 'border-amber-400/50 bg-amber-950/45 text-amber-200',
+  'Under Review': 'border-sky-400/50 bg-sky-950/45 text-sky-200',
+  Approved: 'border-emerald-400/50 bg-emerald-950/45 text-emerald-200',
+  Processing: 'border-blue-400/50 bg-blue-950/45 text-blue-200',
+  Completed: 'border-emerald-300/60 bg-emerald-900/50 text-emerald-100',
+  Rejected: 'border-red-400/50 bg-red-950/45 text-red-200',
+};
+
+function makeClientRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `rdm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  }
+  return `rdm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export const RedeemPage: React.FC = () => {
-  const { user, firebaseUser, liveCrtBalance, platformConfig, apiFetch, notify, iamSetupRequired } =
-    useCoinsRise();
-  const [setupMessage, setSetupMessage] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
+  const {
+    user,
+    firebaseUser,
+    liveCrtBalance,
+    platformConfig,
+    apiFetch,
+    refreshSession,
+    notify,
+    iamSetupRequired,
+    isLocalMode,
+  } = useCoinsRise();
+
+  const [selectedMethod, setSelectedMethod] = useState<RedemptionMethod>('paypal_bank');
+  const [amountInput, setAmountInput] = useState(String(MINIMUM_REDEEM_CRT));
+  const [paypalEmail, setPaypalEmail] = useState('');
+  const [confirmPaypalEmail, setConfirmPaypalEmail] = useState('');
+  const [giftCardConfirmed, setGiftCardConfirmed] = useState(false);
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [serverResponseMsg, setServerResponseMsg] = useState<{
+    type: 'info' | 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [confirmModalOpen, setConfirmModalOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [redemptions, setRedemptions] = useState<any[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
-  const [selectedRail, setSelectedRail] = useState<'usdc' | 'usdt' | 'bank' | 'voucher'>('usdc');
-  const [amountInput, setAmountInput] = useState('200000');
 
-  const estimate = computeIllustrativeUsdEstimate(liveCrtBalance);
-  const minimumCrtThreshold = 200000;
-  const meetsMinimumCrt = liveCrtBalance >= minimumCrtThreshold;
+  const [medallionError, setMedallionError] = useState(false);
+  const [bankImgError, setBankImgError] = useState(false);
+  const [giftImgError, setGiftImgError] = useState(false);
 
-  const SUPPORTED_ASSETS = [
-    {
-      id: 'usdc' as const,
-      title: 'USDC (USD Coin)',
-      network: 'Polygon / Base / Ethereum ERC-20',
-      minCrt: '200,000 CRT ($100 Est.)',
-      feePolicy: 'Standard on-chain network gas fee disclosed prior to confirmation',
-      status: 'Awaiting Treasury & Payout Provider',
-    },
-    {
-      id: 'usdt' as const,
-      title: 'USDT (Tether)',
-      network: 'TRC-20 (TRON) / ERC-20',
-      minCrt: '200,000 CRT ($100 Est.)',
-      feePolicy: 'Standard TRON / Ethereum network transfer fee disclosed before submit',
-      status: 'Awaiting Treasury & Payout Provider',
-    },
-    {
-      id: 'bank' as const,
-      title: 'Bank / Instant Transfer',
-      network: 'Verified Domestic ACH / Wire Partner',
-      minCrt: '400,000 CRT ($300 Est.)',
-      feePolicy: 'Partner settlement fee disclosed prior to payout approval',
-      status: 'Awaiting Compliance & Merchant KYC',
-    },
-    {
-      id: 'voucher' as const,
-      title: 'Digital Reward Voucher',
-      network: 'Partner Gift Card Issuance API',
-      minCrt: '200,000 CRT ($100 Est.)',
-      feePolicy: '0% platform markup; issuer rules apply once activated',
-      status: 'Awaiting Partner API Integration',
-    },
-  ];
+  const balanceEstimate = computeIllustrativeUsdEstimate(liveCrtBalance);
+  const eligibleCrtBalance = isLocalMode ? 0 : Math.max(0, liveCrtBalance);
+  const parsedAmount = useMemo(() => {
+    const clean = amountInput.replace(/,/g, '').trim();
+    if (!clean) return 0;
+    const n = Number(clean);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n * 100) / 100 : 0;
+  }, [amountInput]);
+  const requestEstimate = computeIllustrativeUsdEstimate(parsedAmount);
+  const estimatedFeeUsd = 0;
+  const finalEstimatedUsd = Math.max(0, requestEstimate.usd - estimatedFeeUsd);
+  const meetsMinimumBalance = eligibleCrtBalance >= MINIMUM_REDEEM_CRT;
 
-  useEffect(() => {
-    if (!firebaseUser?.uid || iamSetupRequired) {
+  const loadRedemptions = async () => {
+    if (isLocalMode || !firebaseUser?.uid || iamSetupRequired) {
+      setRedemptions([]);
       setLoadingHistory(false);
       return;
     }
+    setLoadingHistory(true);
     const uid = firebaseUser.uid;
-    getDocs(
-      query(
-        collection(db, `users/${uid}/redemptions`),
-        where('userId', '==', uid),
-        orderBy('createdAt', 'desc'),
-        limit(20)
-      )
-    )
-      .then((snap) => setRedemptions(snap.docs.map((d) => ({ id: d.id, ...d.data() }))))
-      .catch(() =>
-        apiFetch('/api/user/redemptions')
-          .then((res) => setRedemptions(res?.redemptions || []))
-          .catch(() => {})
-      )
-      .finally(() => setLoadingHistory(false));
-  }, [firebaseUser?.uid, iamSetupRequired, apiFetch]);
-
-  const checkEligibility = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setChecking(true);
     try {
-      await apiFetch('/api/redeem/request', {
-        method: 'POST',
-        body: JSON.stringify({ amountCrt: Number(amountInput) || 0, rail: selectedRail }),
-      });
-    } catch (err: any) {
-      setSetupMessage(err?.message || 'Redemption payout system is not configured yet.');
-      notify('info', 'Payout processing requires owner treasury & compliance setup.');
+      const snap = await getDocs(
+        query(
+          collection(db, `users/${uid}/redemptions`),
+          where('userId', '==', uid),
+          orderBy('createdAt', 'desc'),
+          limit(25)
+        )
+      );
+      setRedemptions(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    } catch {
+      try {
+        const res = await apiFetch('/api/user/redemptions');
+        setRedemptions(Array.isArray(res?.redemptions) ? res.redemptions : []);
+      } catch {
+        setRedemptions([]);
+      }
     } finally {
-      setChecking(false);
+      setLoadingHistory(false);
     }
   };
 
+  useEffect(() => {
+    void loadRedemptions();
+  }, [firebaseUser?.uid, iamSetupRequired, isLocalMode]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshSession();
+      await loadRedemptions();
+      notify('info', isLocalMode ? 'Local browser balance refreshed.' : 'Balance and redemption history refreshed.');
+    } catch {
+      notify('error', 'Could not refresh balance right now.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const applyPresetAmount = (amount: number) => {
+    const safe = Math.max(0, Math.floor(amount));
+    setAmountInput(String(safe > 0 ? safe : MINIMUM_REDEEM_CRT));
+    setFormError(null);
+  };
+
+  const validateBeforeConfirm = (): string | null => {
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return 'Enter a valid CRT amount to redeem.';
+    }
+    if (parsedAmount < MINIMUM_REDEEM_CRT) {
+      return `Minimum redemption is ${MINIMUM_REDEEM_CRT.toLocaleString()} CRT.`;
+    }
+    if (isLocalMode) {
+      return 'Local browser balances cannot authorize real PayPal payouts or gift cards. Link and sync your cloud account first.';
+    }
+    if (parsedAmount > eligibleCrtBalance) {
+      return `Amount exceeds your available eligible balance (${formatCrt(eligibleCrtBalance, 2)} CRT).`;
+    }
+    if (selectedMethod === 'paypal_bank') {
+      const e1 = paypalEmail.trim().toLowerCase();
+      const e2 = confirmPaypalEmail.trim().toLowerCase();
+      if (!EMAIL_VALIDATION_REGEX.test(e1)) {
+        return 'Enter a valid PayPal email address for PayPal Bank payout.';
+      }
+      if (e1 !== e2) {
+        return 'Confirmation PayPal email must match your PayPal email address.';
+      }
+    } else if (!giftCardConfirmed) {
+      return 'Confirm your PayPal Gift Card redemption request before continuing.';
+    }
+    return null;
+  };
+
+  const handleContinue = (e: React.FormEvent) => {
+    e.preventDefault();
+    setServerResponseMsg(null);
+    const err = validateBeforeConfirm();
+    if (err) {
+      setFormError(err);
+      return;
+    }
+    setFormError(null);
+    setConfirmModalOpen(true);
+  };
+
+  const handleSubmitRedemption = async () => {
+    setSubmitting(true);
+    setServerResponseMsg(null);
+    try {
+      const payload: Record<string, unknown> = {
+        method: selectedMethod,
+        amountCrt: parsedAmount,
+        clientRequestId: makeClientRequestId(),
+      };
+      if (selectedMethod === 'paypal_bank') {
+        payload.paypalEmail = paypalEmail.trim().toLowerCase();
+        payload.confirmPaypalEmail = confirmPaypalEmail.trim().toLowerCase();
+      } else {
+        payload.confirmRequest = giftCardConfirmed;
+      }
+
+      const res = await apiFetch('/api/redeem/request', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      setConfirmModalOpen(false);
+      setServerResponseMsg({
+        type: 'success',
+        text:
+          res?.message ||
+          `Redemption request ${res?.requestId || ''} submitted with status ${res?.status || 'Pending'}.`,
+      });
+      setGiftCardConfirmed(false);
+      await refreshSession();
+      await loadRedemptions();
+      notify('success', 'Redemption request recorded and CRT balance reserved safely.');
+    } catch (err: any) {
+      setConfirmModalOpen(false);
+      const isSetupPending =
+        err?.code === 'REDEMPTION_SETUP_REQUIRED' || err?.status === 503 || err?.data?.setupRequired;
+      setServerResponseMsg({
+        type: isSetupPending ? 'info' : 'error',
+        text:
+          err?.message ||
+          'Redemption payout setup is pending owner configuration. Your CRT balance was not deducted.',
+      });
+      notify(
+        isSetupPending ? 'info' : 'error',
+        isSetupPending
+          ? 'PayPal payout provider setup is pending. No CRT was deducted.'
+          : err?.message || 'Redemption request could not be completed.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const methodLabel = (m?: string) => {
+    if (m === 'paypal_bank') return 'PayPal Bank';
+    if (m === 'paypal_gift_card') return 'PayPal Gift Card';
+    return m || 'PayPal Redemption';
+  };
+
   return (
-    <div className="max-w-3xl mx-auto space-y-4">
+    <div className="max-w-3xl mx-auto space-y-4 pb-4">
       <SectionMiniGuide section="redeem" />
 
-      <div className="rounded-2xl bg-gradient-to-br from-[#141008] via-[#0e0c07] to-[#0b130d] border border-[#f5b726]/45 p-5 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800/80 pb-4">
-          <div>
-            <h1 className="font-display text-2xl font-bold text-[#f5b726] flex items-center gap-2">
-              <Landmark className="w-6 h-6" />
-              CRT Redemption Desk
+      {/* Main Cinematic PayPal Redemption Platform Container */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#07090f] via-[#070709] to-[#0a0c12] border border-[#f5b726]/45 p-4 sm:p-6 space-y-5 shadow-[0_18px_50px_rgba(0,0,0,0.65)]">
+        {/* Subtle PayPal-blue & Gold ambient studio lighting */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-[#0070ba]/15 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 -left-24 w-72 h-72 rounded-full bg-[#f5b726]/10 blur-3xl"
+        />
+
+        {/* Header */}
+        <div className="relative z-10 flex flex-wrap items-start justify-between gap-3 border-b border-stone-800/90 pb-4">
+          <div className="space-y-1">
+            <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-[#fde68a] via-[#f5b726] to-[#d99b18]">
+              REDEEM CRT
             </h1>
-            <p className="text-xs text-stone-400 mt-1">
-              Supported redemption assets, minimum amounts, network details, processing fees, and payout status for Coins Rise Token (CRT).
+            <p className="text-xs sm:text-sm text-stone-300 max-w-md leading-relaxed">
+              Convert your eligible CRT balance into PayPal redemption rewards.
             </p>
           </div>
-          <div className="px-3 py-1.5 rounded-xl border border-amber-500/45 bg-amber-950/30 text-xs font-semibold text-amber-300">
-            {platformConfig.redemptionEnabled ? 'Settlement Active' : 'Setup Required'}
+          <div
+            className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold tracking-wide shrink-0 ${
+              isLocalMode
+                ? 'border-sky-500/45 bg-sky-950/40 text-sky-200'
+                : platformConfig.redemptionEnabled
+                ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
+                : 'border-amber-500/45 bg-amber-950/35 text-amber-200'
+            }`}
+          >
+            {isLocalMode
+              ? 'Local Mode · Cloud Sync Required'
+              : platformConfig.redemptionEnabled
+              ? 'PayPal Desk Active'
+              : 'PayPal Setup Pending'}
           </div>
         </div>
 
-        {/* Balance + Illustrative Estimate + Minimum */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="rounded-xl bg-black/50 border border-stone-800 p-3.5">
-            <div className="text-[11px] text-stone-400">Available CRT Balance</div>
-            <div className="font-mono-tabular text-lg font-bold text-white mt-0.5 truncate">
-              {formatCrt(liveCrtBalance, 6)} CRT
-            </div>
-          </div>
-          <div className="rounded-xl bg-emerald-950/25 border border-emerald-500/35 p-3.5">
-            <div className="text-[11px] text-emerald-300">Illustrative Value (Est.)</div>
-            <div className="font-mono-tabular text-lg font-bold text-[#fde68a] mt-0.5">
-              {estimate.formattedUsd} USD
-            </div>
-          </div>
-          <div className="rounded-xl bg-black/50 border border-stone-800 p-3.5">
-            <div className="text-[11px] text-stone-400">Minimum Redemption</div>
-            <div className="font-mono-tabular text-lg font-bold text-stone-200 mt-0.5">
-              200,000 CRT
-            </div>
-          </div>
-        </div>
-
-        {/* Supported Redemption Assets, Networks, Minimums & Fee Policy */}
-        <div className="space-y-2.5">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[#f5b726]">
-            Supported Redemption Assets, Networks &amp; Processing Fees
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {SUPPORTED_ASSETS.map((asset) => (
-              <button
-                key={asset.id}
-                type="button"
-                onClick={() => setSelectedRail(asset.id)}
-                className={`rounded-xl border p-3.5 text-left transition-colors cursor-pointer space-y-1 ${
-                  selectedRail === asset.id
-                    ? 'border-[#f5b726] bg-[#f5b726]/10'
-                    : 'border-stone-800 bg-black/45 hover:border-stone-700'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white">{asset.title}</span>
-                  <span className="text-[10px] font-semibold text-amber-300">{asset.minCrt}</span>
+        {/* Top Balance Hero Block */}
+        <div className="relative z-10 rounded-2xl bg-gradient-to-r from-[#0c1018]/95 via-[#0b0a08]/95 to-[#0b1322]/95 border border-[#0070ba]/35 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border border-[#f5b726]/65 bg-black overflow-hidden shrink-0 shadow-[0_0_24px_rgba(245,183,38,0.22)]">
+              {!medallionError ? (
+                <img
+                  src={crtMedallionImg}
+                  alt="Coins Rise CRT gold medallion"
+                  onError={() => setMedallionError(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#2b1f07] to-black">
+                  <svg viewBox="0 0 40 40" className="w-9 h-9" aria-hidden="true">
+                    <circle cx="20" cy="20" r="17" fill="none" stroke="#f5b726" strokeWidth="2.5" />
+                    <rect x="11" y="21" width="4" height="9" rx="1" fill="#f5b726" />
+                    <rect x="18" y="16" width="4" height="14" rx="1" fill="#fde68a" />
+                    <rect x="25" y="11" width="4" height="19" rx="1" fill="#f5b726" />
+                  </svg>
                 </div>
-                <div className="text-[11px] text-stone-300">
-                  <strong className="text-stone-400">Network:</strong> {asset.network}
-                </div>
-                <div className="text-[11px] text-stone-400">
-                  <strong className="text-stone-400">Fee Policy:</strong> {asset.feePolicy}
-                </div>
-                <div className="text-[10px] text-amber-300/90 pt-0.5">{asset.status}</div>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Eligibility Checklist & Clear Instructions */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="rounded-xl bg-black/40 border border-stone-800 p-4 space-y-2">
-            <div className="font-bold text-white flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#f5b726]" />
-              Redemption Eligibility Checklist
+              )}
             </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2 text-stone-300">
-                <CheckCircle2 className={`w-4 h-4 shrink-0 ${user?.uid ? 'text-emerald-400' : 'text-stone-600'}`} />
-                <span>Server-verified Coins Rise account</span>
+            <div className="min-w-0">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-stone-400">
+                {isLocalMode ? 'Local Browser CRT Balance (Not Eligible)' : 'Available CRT Balance'}
               </div>
-              <div className="flex items-center gap-2 text-stone-300">
-                <CheckCircle2 className={`w-4 h-4 shrink-0 ${meetsMinimumCrt ? 'text-emerald-400' : 'text-stone-500'}`} />
-                <span>
-                  200,000 CRT minimum ({meetsMinimumCrt ? 'Met' : `${formatCrt(liveCrtBalance, 2)} / 200,000`})
+              <div className="font-mono-tabular text-xl sm:text-2xl font-extrabold text-white truncate mt-0.5">
+                {formatCrt(liveCrtBalance, 9)}{' '}
+                <span className="text-[#f5b726] text-sm sm:text-base font-bold">CRT</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-xs">
+                <span className="text-sky-300 font-semibold font-mono-tabular">
+                  {balanceEstimate.formattedUsd} USD
                 </span>
-              </div>
-              <div className="flex items-center gap-2 text-stone-300">
-                <AlertCircle className={`w-4 h-4 shrink-0 ${platformConfig.redemptionEnabled ? 'text-emerald-400' : 'text-amber-400'}`} />
-                <span>
-                  Treasury &amp; compliance ({platformConfig.redemptionEnabled ? 'Ready' : 'Pending Owner Setup'})
+                <span className="text-[10.5px] text-stone-400">
+                  Illustrative value estimate (not a guaranteed cash rate)
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="rounded-xl bg-black/40 border border-stone-800 p-4 space-y-2">
-            <div className="font-bold text-white flex items-center gap-2">
-              <Info className="w-4 h-4 text-[#f5b726]" />
-              Redemption Instructions
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0070ba]/15 hover:bg-[#0070ba]/25 border border-[#0070ba]/55 text-sky-200 font-semibold text-xs inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-50 transition-colors"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+
+        {/* Local Mode Protection Notice */}
+        {isLocalMode && (
+          <div className="relative z-10 rounded-2xl bg-sky-950/35 border border-sky-400/40 p-3.5 flex items-start gap-2.5 text-xs text-sky-100 leading-relaxed">
+            <ShieldAlert className="w-4 h-4 text-sky-300 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-white">Independent Browser Mode active:</strong> Your current balance is stored only in this browser and is <strong className="text-sky-200">not eligible for PayPal Bank or PayPal Gift Card payouts</strong>. Server-verified balances require Firebase cloud sync.
             </div>
-            <ol className="text-[11px] text-stone-300 space-y-1 list-decimal list-inside leading-relaxed">
-              <li>Accumulate at least 200,000 CRT in your server-settled ledger.</li>
-              <li>Select your preferred redemption asset and verify network compatibility.</li>
-              <li>Review any disclosed network/processing fee before confirming.</li>
-              <li>Live requests process only after owner payout provider activation.</li>
-            </ol>
+          </div>
+        )}
+
+        {/* Prominent Minimum Redeem Gold Card */}
+        <div className="relative z-10 rounded-2xl bg-gradient-to-r from-[#241905] via-[#1c1406] to-[#241905] border border-[#f5b726]/75 p-4 flex flex-wrap items-center justify-between gap-3 shadow-[0_0_24px_rgba(245,183,38,0.14)]">
+          <div className="space-y-0.5">
+            <div className="font-display text-base sm:text-lg font-extrabold text-[#fde68a] tracking-tight">
+              Minimum Redeem: {MINIMUM_REDEEM_CRT.toLocaleString()} CRT
+            </div>
+            <p className="text-xs text-amber-100/85">
+              You can redeem eligible CRT through PayPal Bank or PayPal Gift Card.
+            </p>
+          </div>
+          <div className="text-right text-[11px] font-mono-tabular">
+            <div className="text-stone-400">Est. at 10,000 CRT</div>
+            <div className="text-sm font-bold text-[#f5b726]">
+              {computeIllustrativeUsdEstimate(MINIMUM_REDEEM_CRT).formattedUsd} USD Est.
+            </div>
           </div>
         </div>
 
-        {/* Pre-flight Check Form */}
-        <form onSubmit={checkEligibility} className="space-y-3 rounded-xl bg-black/40 border border-stone-800 p-4">
-          <div className="text-xs font-bold text-white">Evaluate Payout Readiness</div>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="number"
-              min={200000}
-              step={1000}
-              value={amountInput}
-              onChange={(e) => setAmountInput(e.target.value)}
-              aria-label="CRT amount to evaluate"
-              className="flex-1 bg-[#0b0906] border border-stone-700 rounded-xl px-3 py-2.5 text-sm font-mono-tabular text-white focus:outline-none focus:border-[#f5b726]"
-            />
+        {/* Strictly Two PayPal Redemption Method Cards */}
+        <div className="relative z-10 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[#f5b726]">
+              Choose Redemption Method
+            </h2>
+            <span className="text-[11px] text-stone-400">2 Supported Options</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Option 1: PayPal Bank */}
             <button
-              type="submit"
-              disabled={checking}
-              className="px-5 py-2.5 rounded-xl bg-[#f5b726] hover:bg-[#fbbf24] text-black font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                setSelectedMethod('paypal_bank');
+                setFormError(null);
+              }}
+              className={`group relative overflow-hidden rounded-2xl border text-left transition-all cursor-pointer ${
+                selectedMethod === 'paypal_bank'
+                  ? 'border-[#38bdf8] ring-2 ring-[#f5b726]/50 bg-[#081222]'
+                  : 'border-stone-800 bg-[#0b0c10] hover:border-[#0070ba]/60'
+              }`}
             >
-              <ArrowUpCircle className="w-4 h-4" />
-              {checking ? 'Checking Provider…' : 'Check Payout Readiness'}
+              <div className="relative h-32 sm:h-36 w-full overflow-hidden bg-gradient-to-br from-[#003087] via-[#07152e] to-black">
+                {!bankImgError ? (
+                  <img
+                    src={paypalBankImg}
+                    alt="PayPal Bank transfer card"
+                    onError={() => setBankImgError(true)}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#003087] to-[#020817]">
+                    <Landmark className="w-12 h-12 text-[#38bdf8]" />
+                  </div>
+                )}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#07090f] via-[#07090f]/35 to-transparent"
+                />
+                {selectedMethod === 'paypal_bank' && (
+                  <span className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-[#f5b726] text-black flex items-center justify-center shadow-lg">
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  </span>
+                )}
+              </div>
+              <div className="p-3.5 space-y-1">
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-[#38bdf8] shrink-0" />
+                  <span className="text-sm font-bold text-white">PayPal Bank</span>
+                </div>
+                <p className="text-[11px] text-stone-300 leading-relaxed">
+                  Receive estimated USD payout to your verified PayPal email account. No password required.
+                </p>
+                <div className="text-[10.5px] font-semibold text-[#f5b726] pt-0.5">
+                  Min. 10,000 CRT · Email verification only
+                </div>
+              </div>
+            </button>
+
+            {/* Option 2: PayPal Gift Card */}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMethod('paypal_gift_card');
+                setFormError(null);
+              }}
+              className={`group relative overflow-hidden rounded-2xl border text-left transition-all cursor-pointer ${
+                selectedMethod === 'paypal_gift_card'
+                  ? 'border-[#38bdf8] ring-2 ring-[#f5b726]/50 bg-[#081222]'
+                  : 'border-stone-800 bg-[#0b0c10] hover:border-[#0070ba]/60'
+              }`}
+            >
+              <div className="relative h-32 sm:h-36 w-full overflow-hidden bg-gradient-to-br from-[#0070ba] via-[#081733] to-black">
+                {!giftImgError ? (
+                  <img
+                    src={paypalGiftImg}
+                    alt="PayPal Gift Card with gold ribbon"
+                    onError={() => setGiftImgError(true)}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#0070ba] to-[#020817]">
+                    <Gift className="w-12 h-12 text-[#fde68a]" />
+                  </div>
+                )}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#07090f] via-[#07090f]/35 to-transparent"
+                />
+                {selectedMethod === 'paypal_gift_card' && (
+                  <span className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-[#f5b726] text-black flex items-center justify-center shadow-lg">
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  </span>
+                )}
+              </div>
+              <div className="p-3.5 space-y-1">
+                <div className="flex items-center gap-2">
+                  <Gift className="w-4 h-4 text-[#f5b726] shrink-0" />
+                  <span className="text-sm font-bold text-white">PayPal Gift Card</span>
+                </div>
+                <p className="text-[11px] text-stone-300 leading-relaxed">
+                  Submit a digital gift card request. Codes are issued only after genuine provider fulfillment.
+                </p>
+                <div className="text-[10.5px] font-semibold text-[#f5b726] pt-0.5">
+                  Min. 10,000 CRT · Admin &amp; issuer verified
+                </div>
+              </div>
             </button>
           </div>
+        </div>
 
-          {setupMessage && (
-            <div className="rounded-lg bg-amber-950/35 border border-amber-500/40 p-3 text-xs text-amber-200">
-              {setupMessage}
+        {/* Dynamic Redemption Form + Amount Summary */}
+        <form
+          onSubmit={handleContinue}
+          noValidate
+          className="relative z-10 rounded-2xl bg-black/55 border border-stone-800/95 p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-800/80 pb-3">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              {selectedMethod === 'paypal_bank' ? (
+                <>
+                  <Landmark className="w-4 h-4 text-[#38bdf8]" />
+                  PayPal Bank Request Details
+                </>
+              ) : (
+                <>
+                  <Gift className="w-4 h-4 text-[#f5b726]" />
+                  PayPal Gift Card Request Details
+                </>
+              )}
+            </h3>
+            <span className="text-[11px] text-emerald-300 flex items-center gap-1">
+              <Lock className="w-3 h-3" />
+              Never enter your PayPal password
+            </span>
+          </div>
+
+          {/* Method-specific Fields */}
+          {selectedMethod === 'paypal_bank' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label htmlFor="redeem-paypal-email" className="text-xs font-semibold text-stone-300 flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-[#38bdf8]" />
+                  PayPal Email Address
+                </label>
+                <input
+                  id="redeem-paypal-email"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  placeholder="name@example.com"
+                  value={paypalEmail}
+                  onChange={(e) => {
+                    setPaypalEmail(e.target.value);
+                    setFormError(null);
+                  }}
+                  className="w-full min-h-[44px] bg-[#0a0d14] border border-stone-700 focus:border-[#38bdf8] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-stone-500 focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="redeem-paypal-email-confirm" className="text-xs font-semibold text-stone-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#38bdf8]" />
+                  Confirm PayPal Email
+                </label>
+                <input
+                  id="redeem-paypal-email-confirm"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  placeholder="Re-enter PayPal email"
+                  value={confirmPaypalEmail}
+                  onChange={(e) => {
+                    setConfirmPaypalEmail(e.target.value);
+                    setFormError(null);
+                  }}
+                  className="w-full min-h-[44px] bg-[#0a0d14] border border-stone-700 focus:border-[#38bdf8] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-stone-500 focus:outline-none"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-[#0b1322]/65 border border-[#0070ba]/35 p-3.5 space-y-2.5">
+              <p className="text-xs text-stone-200 leading-relaxed">
+                No gift card code is generated automatically inside this browser. After you submit a verified request, fulfillment happens only once the genuine gift card provider is active and approved.
+              </p>
+              <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={giftCardConfirmed}
+                  onChange={(e) => {
+                    setGiftCardConfirmed(e.target.checked);
+                    setFormError(null);
+                  }}
+                  className="mt-0.5 w-4 h-4 accent-[#f5b726] rounded cursor-pointer"
+                />
+                <span className="text-xs text-stone-200 leading-snug">
+                  I confirm I am requesting a PayPal Gift Card redemption and understand codes are only issued after genuine backend verification and fulfillment.
+                </span>
+              </label>
+            </div>
+          )}
+
+          {/* Amount Input + Quick Presets */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="redeem-amount-crt" className="text-xs font-semibold text-stone-300">
+                Redemption Amount (CRT)
+              </label>
+              <span className="text-[11px] font-mono-tabular text-stone-400">
+                Eligible: {formatCrt(eligibleCrtBalance, 2)} CRT
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="redeem-amount-crt"
+                type="number"
+                inputMode="numeric"
+                min={MINIMUM_REDEEM_CRT}
+                step={100}
+                value={amountInput}
+                onChange={(e) => {
+                  setAmountInput(e.target.value);
+                  setFormError(null);
+                }}
+                placeholder="10000"
+                className="flex-1 min-h-[44px] bg-[#0a0d14] border border-stone-700 focus:border-[#f5b726] rounded-xl px-3.5 py-2.5 text-base font-mono-tabular font-bold text-white focus:outline-none"
+              />
+              <div className="flex items-center gap-1.5">
+                {[10000, 25000, 50000].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => applyPresetAmount(preset)}
+                    className="min-h-[44px] px-3 rounded-xl bg-stone-900 hover:bg-stone-800 border border-stone-700 text-xs font-mono-tabular font-bold text-stone-200 cursor-pointer"
+                  >
+                    {preset / 1000}K
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => applyPresetAmount(eligibleCrtBalance)}
+                  disabled={!meetsMinimumBalance}
+                  className="min-h-[44px] px-3 rounded-xl bg-[#f5b726]/15 hover:bg-[#f5b726]/25 border border-[#f5b726]/55 text-xs font-bold text-[#fde68a] cursor-pointer disabled:opacity-40"
+                >
+                  MAX
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Payout Summary Breakdown */}
+          <div className="rounded-xl bg-[#090c12] border border-stone-800 p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 text-stone-300">
+              <span>Entered CRT Amount</span>
+              <span className="font-mono-tabular font-bold text-white">
+                {parsedAmount.toLocaleString()} CRT
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-stone-300">
+              <span>Estimated USD Equivalent</span>
+              <span className="font-mono-tabular font-semibold text-sky-300">
+                {requestEstimate.formattedUsd} USD Est.
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-stone-300">
+              <span>Applicable Processing Fee</span>
+              <span className="font-mono-tabular text-stone-400">
+                $0.00 est. (disclosed prior to activation)
+              </span>
+            </div>
+            <div className="border-t border-stone-800 pt-2 flex items-center justify-between gap-2">
+              <span className="font-bold text-[#fde68a]">
+                Final Estimated {selectedMethod === 'paypal_gift_card' ? 'Gift Card Value' : 'Payout'}
+              </span>
+              <span className="font-mono-tabular text-base font-extrabold text-[#f5b726]">
+                ${finalEstimatedUsd.toFixed(2)} USD
+              </span>
+            </div>
+          </div>
+
+          {/* Validation Error or Server Status Message */}
+          {formError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-red-950/45 border border-red-500/45 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          {serverResponseMsg && (
+            <div
+              role={serverResponseMsg.type === 'success' ? 'status' : 'alert'}
+              className={`rounded-xl border px-3.5 py-3 text-xs flex items-start gap-2 leading-relaxed ${
+                serverResponseMsg.type === 'success'
+                  ? 'bg-emerald-950/40 border-emerald-500/45 text-emerald-100'
+                  : serverResponseMsg.type === 'info'
+                  ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+                  : 'bg-red-950/40 border-red-500/45 text-red-200'
+              }`}
+            >
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{serverResponseMsg.text}</span>
+            </div>
+          )}
+
+          {/* Large Gold Primary CTA */}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full min-h-[50px] px-6 py-3 rounded-2xl bg-gradient-to-r from-[#d99b18] via-[#f5b726] to-[#fde68a] hover:brightness-105 text-black font-display font-extrabold text-sm sm:text-base tracking-wide inline-flex items-center justify-center gap-2 shadow-[0_6px_24px_rgba(245,183,38,0.3)] cursor-pointer disabled:opacity-50 transition-all"
+          >
+            CONTINUE TO REDEEM
+            <ArrowRight className="w-4 h-4" />
+          </button>
+
+          {/* Honest Setup Notice */}
+          {!platformConfig.redemptionEnabled && (
+            <div className="rounded-xl bg-[#0b0a07] border border-amber-500/30 px-3.5 py-2.5 text-[11px] text-amber-200/90 flex items-start gap-2 leading-relaxed">
+              <ShieldCheck className="w-4 h-4 text-[#f5b726] shrink-0 mt-0.5" />
+              <span>
+                Live PayPal payouts and gift card issuance require owner configuration of PayPal API credentials and treasury funding. Submitting while setup is pending will <strong className="text-white">never deduct</strong> your CRT balance.
+              </span>
             </div>
           )}
         </form>
       </div>
 
-      {/* Redemption Transaction History */}
-      <div className="rounded-2xl bg-[#0e0c08] border border-stone-800 p-4 space-y-3">
-        <h2 className="text-sm font-bold text-white flex items-center gap-2">
-          <FileText className="w-4 h-4 text-[#f5b726]" />
-          Redemption History
-        </h2>
+      {/* Redemption History Section */}
+      <div className="rounded-3xl bg-[#0b0c10] border border-stone-800/90 p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <FileText className="w-4 h-4 text-[#f5b726]" />
+            Redemption History
+          </h2>
+          <span className="text-[11px] text-stone-400">
+            {isLocalMode ? 'Requires cloud sync' : `${redemptions.length} record${redemptions.length === 1 ? '' : 's'}`}
+          </span>
+        </div>
+
         {loadingHistory ? (
-          <div className="text-xs text-stone-400 py-4 text-center">Loading redemption records…</div>
+          <div className="text-xs text-stone-400 py-6 text-center">Loading redemption history…</div>
+        ) : isLocalMode ? (
+          <div className="rounded-2xl bg-black/45 border border-stone-800 p-5 text-center text-xs text-stone-400">
+            Redemption requests and payouts are only recorded on verified cloud accounts. Switch to a synced account to view or submit PayPal redemption requests.
+          </div>
         ) : redemptions.length === 0 ? (
-          <div className="text-xs text-stone-400 py-4 text-center">
-            No redemption transactions submitted. CRT remains safely stored in your server-verified ledger until payouts are activated by the platform owner.
+          <div className="rounded-2xl bg-black/45 border border-stone-800 p-5 text-center text-xs text-stone-400">
+            No PayPal redemption requests yet. Your eligible CRT balance stays safely stored in your verified account ledger until submitted.
           </div>
         ) : (
-          <div className="space-y-2">
-            {redemptions.map((r) => (
-              <div
-                key={r.id}
-                className="rounded-xl bg-black/40 border border-stone-800 px-3.5 py-2.5 flex items-center justify-between text-xs"
-              >
-                <div>
-                  <div className="font-semibold text-white">{r.rail || r.method || 'Payout Request'}</div>
-                  <div className="text-[11px] text-stone-400">
-                    {new Date(r.createdAt).toLocaleString()} · Status: {r.status}
+          <div className="space-y-2.5">
+            {redemptions.map((r) => {
+              const status: RedemptionStatus =
+                (r.status as RedemptionStatus) in REDEMPTION_STATUS_STYLES
+                  ? (r.status as RedemptionStatus)
+                  : 'Pending';
+              const estUsd = Number(
+                r.finalEstimatedUsd ?? r.estimatedUsd ?? computeIllustrativeUsdEstimate(Number(r.amountCrt || 0)).usd
+              );
+              return (
+                <div
+                  key={r.id}
+                  className="rounded-2xl bg-black/50 border border-stone-800/90 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-white">{methodLabel(r.method || r.rail)}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${REDEMPTION_STATUS_STYLES[status]}`}
+                      >
+                        {status}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-stone-400 font-mono-tabular truncate">
+                      ID: {r.requestId || r.id}
+                    </div>
+                    <div className="text-[11px] text-stone-400">
+                      {r.createdAt ? new Date(r.createdAt).toLocaleString() : '—'}
+                      {r.maskedEmail ? ` · ${r.maskedEmail}` : ''}
+                    </div>
+                  </div>
+                  <div className="sm:text-right shrink-0 space-y-0.5">
+                    <div className="font-mono-tabular text-sm font-bold text-[#f5b726]">
+                      {Number(r.amountCrt || 0).toLocaleString()} CRT
+                    </div>
+                    <div className="font-mono-tabular text-[11px] text-sky-300">
+                      Est. ${estUsd.toFixed(2)} USD
+                    </div>
                   </div>
                 </div>
-                <div className="font-mono-tabular font-bold text-[#f5b726]">
-                  {formatCrt(Number(r.amountCrt || 0), 2)} CRT
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
+
+      {/* Final Confirmation Modal */}
+      {confirmModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="redeem-confirm-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-[#0c0e14] border border-[#f5b726]/65 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 id="redeem-confirm-title" className="font-display text-lg font-extrabold text-[#fde68a]">
+                  Confirm Redemption Request
+                </h2>
+                <p className="text-xs text-stone-400 mt-0.5">
+                  Review your details carefully before submitting.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmModalOpen(false)}
+                disabled={submitting}
+                aria-label="Close confirmation dialog"
+                className="w-9 h-9 rounded-xl bg-stone-900 border border-stone-700 text-stone-300 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-black/55 border border-stone-800 p-4 space-y-2.5 text-xs">
+              <div className="flex justify-between gap-2">
+                <span className="text-stone-400">Method</span>
+                <span className="font-bold text-white">{methodLabel(selectedMethod)}</span>
+              </div>
+              {selectedMethod === 'paypal_bank' && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-stone-400">PayPal Email</span>
+                  <span className="font-semibold text-sky-300 truncate max-w-[200px]">
+                    {paypalEmail.trim().toLowerCase()}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
+                <span className="text-stone-400">CRT Amount</span>
+                <span className="font-mono-tabular font-bold text-[#f5b726]">
+                  {parsedAmount.toLocaleString()} CRT
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-stone-400">Estimated Fees</span>
+                <span className="font-mono-tabular text-stone-300">$0.00 est.</span>
+              </div>
+              <div className="border-t border-stone-800 pt-2 flex justify-between gap-2">
+                <span className="font-bold text-white">Estimated Payout</span>
+                <span className="font-mono-tabular font-extrabold text-emerald-300">
+                  ${finalEstimatedUsd.toFixed(2)} USD
+                </span>
+              </div>
+            </div>
+
+            {!platformConfig.redemptionEnabled && (
+              <div className="rounded-xl bg-amber-950/35 border border-amber-500/40 p-3 text-[11px] text-amber-200 leading-relaxed">
+                PayPal payout credentials are currently awaiting owner setup. Submitting now verifies eligibility and returns an honest setup status without deducting your CRT.
+              </div>
+            )}
+
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmModalOpen(false)}
+                disabled={submitting}
+                className="flex-1 min-h-[44px] rounded-xl bg-stone-900 border border-stone-700 text-stone-200 font-semibold text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitRedemption}
+                disabled={submitting}
+                className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-[#d99b18] via-[#f5b726] to-[#fde68a] text-black font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <ArrowUpCircle className="w-4 h-4" />
+                {submitting ? 'Submitting…' : 'Confirm & Submit'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -944,14 +1514,18 @@ export const WalletPage: React.FC = () => {
     navigate,
     apiFetch,
     iamSetupRequired,
+    isLocalMode,
   } = useCoinsRise();
   const [ledgerEntries, setLedgerEntries] = useState<any[]>([]);
   const [loadingLedger, setLoadingLedger] = useState(true);
   const [txStatusFilter, setTxStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
 
   useEffect(() => {
-    if (!firebaseUser?.uid || iamSetupRequired) {
-      setLoadingLedger(false);
+    if (isLocalMode || !firebaseUser?.uid || iamSetupRequired) {
+      apiFetch('/api/user/ledger?limit=100')
+        .then((res) => setLedgerEntries(res?.entries || []))
+        .catch(() => setLedgerEntries([]))
+        .finally(() => setLoadingLedger(false));
       return;
     }
     const uid = firebaseUser.uid;
@@ -970,7 +1544,7 @@ export const WalletPage: React.FC = () => {
           .catch(() => {})
       )
       .finally(() => setLoadingLedger(false));
-  }, [firebaseUser?.uid, user?.crtBalance, iamSetupRequired, apiFetch]);
+  }, [firebaseUser?.uid, user?.crtBalance, iamSetupRequired, isLocalMode, apiFetch]);
 
   const breakdown = useMemo(() => {
     const totals = {
@@ -1193,7 +1767,7 @@ export const WalletPage: React.FC = () => {
 };
 
 export const HistoryPage: React.FC = () => {
-  const { firebaseUser, apiFetch, iamSetupRequired } = useCoinsRise();
+  const { firebaseUser, apiFetch, iamSetupRequired, isLocalMode } = useCoinsRise();
   const [entries, setEntries] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -1204,12 +1778,7 @@ export const HistoryPage: React.FC = () => {
   const PAGE_SIZE = 40;
 
   useEffect(() => {
-    if (!firebaseUser?.uid || iamSetupRequired) {
-      setLoading(false);
-      return;
-    }
     let cancelled = false;
-    const uid = firebaseUser.uid;
     setLoading(true);
     setEntries([]);
     setLastDoc(null);
@@ -1232,11 +1801,13 @@ export const HistoryPage: React.FC = () => {
         .catch(() => {});
 
     const request =
-      filter === 'all'
+      isLocalMode || !firebaseUser?.uid || iamSetupRequired
+        ? fetchViaApi()
+        : filter === 'all'
         ? getDocs(
             query(
-              collection(db, `users/${uid}/ledger`),
-              where('userId', '==', uid),
+              collection(db, `users/${firebaseUser.uid}/ledger`),
+              where('userId', '==', firebaseUser.uid),
               orderBy('timestamp', 'desc'),
               limit(PAGE_SIZE)
             )
@@ -1258,7 +1829,7 @@ export const HistoryPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [firebaseUser?.uid, iamSetupRequired, apiFetch, filter]);
+  }, [firebaseUser?.uid, iamSetupRequired, isLocalMode, apiFetch, filter]);
 
   const loadOlderEntries = async () => {
     if (!firebaseUser?.uid || loadingMore || iamSetupRequired) return;
@@ -1349,7 +1920,8 @@ export const HistoryPage: React.FC = () => {
               Auditable CRT History
             </h1>
             <span className="text-xs text-stone-300 font-mono-tabular">
-              Showing {filtered.length} backend-verified {filtered.length === 1 ? 'entry' : 'entries'}
+              Showing {filtered.length} {isLocalMode ? 'locally recorded' : 'backend-verified'}{' '}
+              {filtered.length === 1 ? 'entry' : 'entries'}
             </span>
           </div>
 

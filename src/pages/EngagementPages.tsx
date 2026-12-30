@@ -66,6 +66,10 @@ export const DailyRewardPage: React.FC = () => {
     lagosTodayKey,
     nextDailyRewardCrt,
     nextDailyScheduleDay,
+    isLocalMode,
+    syncUserFromServer,
+    offline,
+    connectionError,
   } = useCoinsRise();
   const [claiming, setClaiming] = useState(false);
   const [revealing, setRevealing] = useState(false);
@@ -137,7 +141,12 @@ export const DailyRewardPage: React.FC = () => {
           colors: ['#f5b726', '#fde68a', '#22c55e'],
         });
       }
-      await refreshSession();
+      if (res?.user) {
+        syncUserFromServer(res.user);
+      }
+      if (!isLocalMode) {
+        await refreshSession();
+      }
       notify(
         'success',
         `Collected +${awarded} CRT Daily Reward (Day ${dayNum} · ${streak}d streak)!`
@@ -283,7 +292,7 @@ export const DailyRewardPage: React.FC = () => {
             <button
               type="button"
               onClick={handleCollect}
-              disabled={claiming || claimedToday || iamSetupRequired}
+              disabled={claiming || claimedToday || iamSetupRequired || offline || !firebaseUser?.uid || Boolean(connectionError)}
               className={`relative z-10 min-h-[48px] px-6 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
                 claimedToday
                   ? 'bg-emerald-950/75 border border-emerald-500/45 text-emerald-300 cursor-default'

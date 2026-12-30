@@ -57,6 +57,7 @@ export const CrtBalanceDisplay: React.FC<CrtBalanceDisplayProps> = ({
   const [displayedText, setDisplayedText] = useState<string>(
     units !== undefined ? formatScaledUnits(units, 9) : formattedValue
   );
+  const [rollingActive, setRollingActive] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -67,8 +68,9 @@ export const CrtBalanceDisplay: React.FC<CrtBalanceDisplayProps> = ({
     };
   }, []);
 
-  // Smoothly interpolate upward on discrete rewards (>= 0.01 CRT) without interrupting
-  // an active count-up animation when tiny 1-second auto-mining ticks arrive.
+  // Smoothly roll upward on discrete rewards (>= 0.01 CRT) using exact BigInt math.
+  // The integer/leading digits stay calm and exact while the rightmost decimal digits
+  // animate smoothly — never concatenating strings or inserting digits at the front.
   useEffect(() => {
     const prevDisplayedUnits = displayUnitsRef.current;
     const prevTargetUnits = targetUnitsRef.current;
@@ -83,19 +85,18 @@ export const CrtBalanceDisplay: React.FC<CrtBalanceDisplayProps> = ({
     const deltaFromTarget = targetUnits - prevTargetUnits;
     const deltaFromDisplayed = targetUnits - prevDisplayedUnits;
 
-    // Never allow instant visual backward flicker from stale data; snap only on real downward correction
     if (reducedMotion || prevDisplayedUnits === 0n) {
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
+      setRollingActive(false);
       displayUnitsRef.current = targetUnits;
       setDisplayedText(nextExactText);
       return;
     }
 
-    // If a count-up animation is already running and only a tiny tick arrived, let the active
-    // animation finish smoothly toward the updated targetUnitsRef.current without restarting it.
+    // Keep an active reward roll smooth when tiny 1-second auto-mining ticks arrive.
     if (rafRef.current !== null && deltaFromTarget >= 0n && deltaFromTarget < DISCRETE_JUMP_THRESHOLD_UNITS) {
       return;
     }
@@ -113,6 +114,7 @@ export const CrtBalanceDisplay: React.FC<CrtBalanceDisplayProps> = ({
 
     animStartUnitsRef.current = prevDisplayedUnits;
     animStartMsRef.current = performance.now();
+    setRollingActive(true);
 
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
@@ -137,6 +139,7 @@ export const CrtBalanceDisplay: React.FC<CrtBalanceDisplayProps> = ({
         rafRef.current = window.requestAnimationFrame(step);
       } else {
         rafRef.current = null;
+        setRollingActive(false);
       }
     };
 
@@ -157,7 +160,18 @@ export const CrtBalanceDisplay: React.FC<CrtBalanceDisplayProps> = ({
   const safeText = displayedText || '0.000000000';
   const lastChar = safeText.slice(-1);
   const hasTrailingDigit = lastChar >= '0' && lastChar <= '9';
-  const whitePrefix = hasTrailingDigit ? safeText.slice(0, -1) : safeText;
+  const dotIdx = safeText.indexOf('.');
+  const hasFraction = dotIdx >= 0;
+  // Keep leading digits completely stable in pure white; highlight only subtle tail glow during reward roll
+  const stablePrefix = hasTrailingDigit
+    ? rollingActive && hasFraction
+      ? safeText.slice(0, Math.min(safeText.length - 1, Math.max(dotIdx + 1, safeText.length - 4)))
+      : safeText.slice(0, -1)
+    : safeText;
+  const rollingTail =
+    hasTrailingDigit && rollingActive && hasFraction
+      ? safeText.slice(stablePrefix.length, -1)
+      : '';
 
   return (
     <div className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
@@ -167,8 +181,19 @@ export const CrtBalanceDisplay: React.FC<CrtBalanceDisplayProps> = ({
         aria-label={`${safeText} CRT`}
         className={`${className} whitespace-nowrap`}
       >
-        <span className="text-white">{whitePrefix}</span>
-        {hasTrailingDigit && <span className={lastDigitColor}>{lastChar}</span>}
+        <span className="text-white">{stablePrefix}</span>
+        {rollingTail && (
+          <span className="text-[#fde68a] transition-colors duration-200">{rollingTail}</span>
+        )}
+        {hasTrailingDigit && (
+          <span
+            className={`${lastDigitColor} inline-block transition-transform duration-150 ${
+              rollingActive && !reducedMotion ? 'scale-[1.06]' : ''
+            }`}
+          >
+            {lastChar}
+          </span>
+        )}
       </span>
       {showUnit && <span className={unitClassName}>CRT</span>}
     </div>

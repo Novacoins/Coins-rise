@@ -24,6 +24,7 @@ import {
   CandleTapDirection,
   CandleTapPairConfig,
   CHALLENGE_CRYPTO_PAIRS,
+  computeIllustrativeUsdEstimate,
   computeServerAuthoritativeSettlement,
   DAILY_RESET_TIMEZONE,
   DAILY_TAP_LIMIT,
@@ -43,8 +44,11 @@ import {
   MarketChallengeDef,
   MarketChallengeId,
   MAX_COMMUNITY_IMAGES_PER_DAY,
+  MINIMUM_REDEEM_CRT,
   MiningTier,
   percentOfCrtExact,
+  RedemptionMethod,
+  RedemptionStatus,
   REFERRAL_COMMISSION_RATE,
   resolvePublicReferralBaseUrl,
   TAP_COOLDOWN_MS,
@@ -4178,6 +4182,133 @@ export function createApiApp(): Express {
     }
   });
 
+  // 12b. Public Real OHLC Candles Proxy (Coinbase Exchange + CoinGecko fallback) for built-in cross-browser chart
+  const marketCandlesCache = new Map<string, { fetchedAt: number; candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> }>();
+  const COINBASE_CANDLE_PRODUCTS: Record<string, string> = {
+    bitcoin: 'BTC-USD',
+    ethereum: 'ETH-USD',
+    solana: 'SOL-USD',
+    litecoin: 'LTC-USD',
+    ripple: 'XRP-USD',
+    dogecoin: 'DOGE-USD',
+    tether: 'USDT-USD',
+    'usd-coin': 'USDC-USD',
+  };
+  const GRANULARITY_MAP: Record<string, { coinbase: number; cgDays: string }> = {
+    '15': { coinbase: 900, cgDays: '1' },
+    '60': { coinbase: 3600, cgDays: '7' },
+    '240': { coinbase: 21600, cgDays: '14' },
+    D: { coinbase: 86400, cgDays: '30' },
+    W: { coinbase: 86400, cgDays: '90' },
+  };
+
+  app.get('/api/market/candles', async (req: Request, res: Response) => {
+    const rawCoin = String(req.query?.coin || 'bitcoin').toLowerCase().trim();
+    const coin = (MARKET_ASSET_IDS as readonly string[]).includes(rawCoin) ? rawCoin : 'bitcoin';
+    const rawInterval = String(req.query?.interval || '60').trim();
+    const mapping = GRANULARITY_MAP[rawInterval] || GRANULARITY_MAP['60'];
+    const cacheKey = `${coin}:${rawInterval}`;
+    const existing = marketCandlesCache.get(cacheKey);
+
+    if (existing && Date.now() - existing.fetchedAt < 60_000) {
+      return res.json({ coin, interval: rawInterval, cached: true, source: existing.candles.length ? 'cached' : 'empty', candles: existing.candles });
+    }
+
+    const limitBars = rawInterval === 'W' ? 60 : 48;
+    const coinbaseProduct = COINBASE_CANDLE_PRODUCTS[coin];
+
+    // Primary: Coinbase Exchange public candles (no API key required)
+    if (coinbaseProduct) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        const resp = await fetch(
+          `https://api.exchange.coinbase.com/products/${encodeURIComponent(coinbaseProduct)}/candles?granularity=${mapping.coinbase}`,
+          {
+            headers: { accept: 'application/json', 'user-agent': 'CoinsRise/1.0' },
+            signal: controller.signal,
+          }
+        ).finally(() => clearTimeout(timer));
+
+        if (resp.ok) {
+          const raw = (await resp.json()) as number[][];
+          if (Array.isArray(raw) && raw.length > 0) {
+            const candles = raw
+              .slice(0, limitBars)
+              .reverse()
+              .filter((r) => Array.isArray(r) && r.length >= 5)
+              .map(([time, low, high, open, close, volume]) => ({
+                time: Number(time) * 1000,
+                low: Number(low),
+                high: Number(high),
+                open: Number(open),
+                close: Number(close),
+                volume: Number(volume || 0),
+              }))
+              .filter((c) => c.open > 0 && c.high > 0 && c.low > 0 && c.close > 0);
+            if (candles.length >= 6) {
+              marketCandlesCache.set(cacheKey, { fetchedAt: Date.now(), candles });
+              return res.json({ coin, interval: rawInterval, cached: false, source: 'coinbase', candles });
+            }
+          }
+        }
+      } catch {
+        // Fall through to CoinGecko OHLC
+      }
+    }
+
+    // Fallback: CoinGecko public OHLC
+    try {
+      const apiKey = process.env.COINGECKO_API_KEY?.trim();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const resp = await fetch(
+        `https://api.coingecko.com/api/v3/coins/${encodeURIComponent(coin)}/ohlc?vs_currency=usd&days=${mapping.cgDays}`,
+        {
+          headers: {
+            accept: 'application/json',
+            ...(apiKey ? { 'x-cg-demo-api-key': apiKey } : {}),
+          },
+          signal: controller.signal,
+        }
+      ).finally(() => clearTimeout(timer));
+
+      if (resp.ok) {
+        const raw = (await resp.json()) as number[][];
+        if (Array.isArray(raw) && raw.length > 0) {
+          const candles = raw
+            .slice(-limitBars)
+            .filter((r) => Array.isArray(r) && r.length >= 5)
+            .map(([time, open, high, low, close]) => ({
+              time: Number(time),
+              open: Number(open),
+              high: Number(high),
+              low: Number(low),
+              close: Number(close),
+              volume: 0,
+            }));
+          if (candles.length >= 4) {
+            marketCandlesCache.set(cacheKey, { fetchedAt: Date.now(), candles });
+            return res.json({ coin, interval: rawInterval, cached: false, source: 'coingecko', candles });
+          }
+        }
+      }
+    } catch {
+      // handled below
+    }
+
+    if (existing?.candles?.length) {
+      return res.json({ coin, interval: rawInterval, cached: true, stale: true, source: 'cache', candles: existing.candles });
+    }
+    return res.status(502).json({
+      coin,
+      interval: rawInterval,
+      error: 'CANDLES_UNAVAILABLE',
+      message: 'Live candlestick feed is temporarily unavailable. Please retry in a moment.',
+      candles: [],
+    });
+  });
+
   // 13. $5 Plus 10 Payment Intent & Verified Webhook
   app.post('/api/payments/create-intent', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
@@ -4355,25 +4486,249 @@ export function createApiApp(): Express {
     }
   });
 
-  // 14. Redeem Request
-  app.post('/api/redeem/request', requireAuth, async (_req: AuthedRequest, res: Response) => {
+  // 14. Redeem Request (Strictly PayPal Bank & PayPal Gift Card, min 10,000 CRT)
+  const ALLOWED_REDEMPTION_METHODS = new Set<RedemptionMethod>([
+    'paypal_bank',
+    'paypal_gift_card',
+  ]);
+  const ALLOWED_REDEMPTION_STATUSES = new Set<RedemptionStatus>([
+    'Pending',
+    'Under Review',
+    'Approved',
+    'Processing',
+    'Completed',
+    'Rejected',
+  ]);
+  const FORBIDDEN_CREDENTIAL_FIELDS = [
+    'password',
+    'paypalPassword',
+    'loginPassword',
+    'pin',
+    'cvv',
+    'cardNumber',
+    'secret',
+  ];
+
+  function maskEmailForRecord(email: string): string {
+    const [local, domain] = email.split('@');
+    if (!local || !domain) return '***';
+    const prefix = local.slice(0, Math.min(2, local.length));
+    return `${prefix}***@${domain}`;
+  }
+
+  function sanitizeRequestId(raw: unknown): string {
+    if (typeof raw === 'string') {
+      const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+      if (cleaned.length >= 6) return cleaned;
+    }
+    return `rdm_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  }
+
+  app.post('/api/redeem/request', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const uid = req.user!.uid;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+
+    // Never accept passwords or sensitive payment login credentials
+    for (const forbiddenKey of FORBIDDEN_CREDENTIAL_FIELDS) {
+      if (forbiddenKey in body && body[forbiddenKey] !== undefined && body[forbiddenKey] !== '') {
+        return res.status(400).json({
+          error: 'FORBIDDEN_CREDENTIAL_FIELD',
+          message: 'Never submit PayPal passwords or login credentials. Only your PayPal email is needed for PayPal Bank.',
+        });
+      }
+    }
+
+    const rawMethod = typeof body.method === 'string' ? body.method.trim() : '';
+    if (!ALLOWED_REDEMPTION_METHODS.has(rawMethod as RedemptionMethod)) {
+      return res.status(400).json({
+        error: 'INVALID_REDEMPTION_METHOD',
+        message: 'Select a valid redemption method: PayPal Bank or PayPal Gift Card.',
+      });
+    }
+    const method = rawMethod as RedemptionMethod;
+
+    const rawAmount = Number(body.amountCrt);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      return res.status(400).json({
+        error: 'INVALID_AMOUNT',
+        message: 'Enter a valid positive CRT redemption amount.',
+      });
+    }
+    const amountCrt = Math.floor(rawAmount * 100) / 100;
+    if (amountCrt < MINIMUM_REDEEM_CRT) {
+      return res.status(400).json({
+        error: 'BELOW_MINIMUM_REDEEM',
+        message: `Minimum redemption is ${MINIMUM_REDEEM_CRT.toLocaleString()} CRT.`,
+      });
+    }
+
+    let normalizedEmail = '';
+    let maskedEmail = '';
+    if (method === 'paypal_bank') {
+      const email1 = typeof body.paypalEmail === 'string' ? body.paypalEmail.trim().toLowerCase() : '';
+      const email2 =
+        typeof body.confirmPaypalEmail === 'string' ? body.confirmPaypalEmail.trim().toLowerCase() : '';
+      if (!SUPPORT_EMAIL_REGEX.test(email1)) {
+        return res.status(400).json({
+          error: 'INVALID_PAYPAL_EMAIL',
+          message: 'Enter a valid PayPal email address.',
+        });
+      }
+      if (email1 !== email2) {
+        return res.status(400).json({
+          error: 'EMAIL_MISMATCH',
+          message: 'Confirmation PayPal email must match your PayPal email address.',
+        });
+      }
+      normalizedEmail = email1;
+      maskedEmail = maskEmailForRecord(email1);
+    } else if (body.confirmRequest !== true) {
+      return res.status(400).json({
+        error: 'CONFIRMATION_REQUIRED',
+        message: 'Confirm your PayPal Gift Card redemption request before submitting.',
+      });
+    }
+
+    const requestId = sanitizeRequestId(body.clientRequestId);
+    const estimate = computeIllustrativeUsdEstimate(amountCrt);
+    const feeUsd = 0;
+    const finalEstimatedUsd = Math.max(0, Number((estimate.usd - feeUsd).toFixed(2)));
+
     try {
       const configSnap = await adminDb.doc('config/platform').get();
       const redemptionEnabled = Boolean(configSnap.exists && configSnap.data()?.redemptionEnabled);
-      if (!redemptionEnabled) {
+      const paypalCredsConfigured = Boolean(
+        process.env.PAYPAL_CLIENT_ID?.trim() && process.env.PAYPAL_CLIENT_SECRET?.trim()
+      );
+      const giftCardCredsConfigured = Boolean(
+        process.env.PAYPAL_GIFT_CARD_PROVIDER_KEY?.trim() || paypalCredsConfigured
+      );
+      const providerReady =
+        method === 'paypal_bank' ? paypalCredsConfigured : giftCardCredsConfigured;
+
+      if (!redemptionEnabled || !providerReady) {
         return res.status(503).json({
+          error: 'REDEMPTION_SETUP_REQUIRED',
           configured: false,
           setupRequired: true,
+          method,
+          amountCrt,
+          estimatedUsd: estimate.usd,
           message:
-            'Redemptions are currently unavailable until the platform owner configures treasury funding, compliance rules, and a verified payout provider.',
+            method === 'paypal_gift_card'
+              ? 'PayPal Gift Card fulfillment is pending owner provider and treasury setup. No CRT was deducted and no gift card code was generated.'
+              : 'PayPal Bank payouts are pending owner PayPal API credential and treasury setup. No CRT was deducted from your balance.',
         });
       }
-      return res.status(503).json({
-        configured: false,
-        setupRequired: true,
-        message: 'Payout provider webhook integration is required before processing redemptions.',
+
+      const nowIso = new Date().toISOString();
+      const result = await adminDb.runTransaction(async (tx) => {
+        const redemptionRef = adminDb.doc(`users/${uid}/redemptions/${requestId}`);
+        const existingSnap = await tx.get(redemptionRef);
+        if (existingSnap.exists) {
+          return { duplicate: true, record: { id: existingSnap.id, ...existingSnap.data() } };
+        }
+
+        const userRef = adminDb.doc(`users/${uid}`);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists) {
+          throw new Error('USER_NOT_FOUND');
+        }
+        const userData = userSnap.data()!;
+        const settlement = calculateMiningSettlement(userData, Date.now());
+        const prevBalance = Number(userData.crtBalance || 0);
+        const settledBalance = addCrtExact(prevBalance, settlement.accruedCrt);
+
+        if (settledBalance < amountCrt) {
+          const err = new Error('INSUFFICIENT_BALANCE');
+          (err as any).code = 'INSUFFICIENT_BALANCE';
+          (err as any).available = settledBalance;
+          throw err;
+        }
+
+        const nextBalance = Math.max(0, addCrtExact(settledBalance, -amountCrt));
+        const nextAccumulatedMining = addCrtExact(
+          Number(userData.accumulatedMiningEarnings || 0),
+          settlement.accruedCrt
+        );
+
+        if (settlement.accruedCrt >= 0.000000001) {
+          const autoLedgerRef = adminDb.collection(`users/${uid}/ledger`).doc();
+          tx.set(autoLedgerRef, {
+            transactionId: autoLedgerRef.id,
+            userId: uid,
+            eventType: 'auto_mining',
+            amount: settlement.accruedCrt,
+            timestamp: nowIso,
+            sourceId: `auto_before_redeem_${requestId}`,
+            status: 'approved',
+            description: 'Pre-redemption automatic mining settlement',
+            previousBalance: prevBalance,
+            newBalance: settledBalance,
+            balanceAfter: settledBalance,
+          });
+        }
+
+        const record = {
+          requestId,
+          userId: uid,
+          method,
+          rail: method === 'paypal_bank' ? 'PayPal Bank' : 'PayPal Gift Card',
+          amountCrt,
+          estimatedUsd: estimate.usd,
+          feeUsd,
+          finalEstimatedUsd,
+          status: 'Pending' as RedemptionStatus,
+          ...(method === 'paypal_bank' ? { maskedEmail, payoutEmailHash: crypto.createHash('sha256').update(normalizedEmail).digest('hex') } : {}),
+          giftCardCodeIssued: false,
+          balanceRefunded: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        tx.set(redemptionRef, record);
+        tx.update(userRef, {
+          crtBalance: nextBalance,
+          lastSettledAt: nowIso,
+          accumulatedMiningEarnings: nextAccumulatedMining,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        const ledgerRef = adminDb.doc(`users/${uid}/ledger/redeem_${requestId}`);
+        tx.set(ledgerRef, {
+          transactionId: ledgerRef.id,
+          userId: uid,
+          eventType: 'redemption_debit',
+          amount: -amountCrt,
+          timestamp: nowIso,
+          sourceId: requestId,
+          status: 'pending',
+          description: `${record.rail} redemption request (${requestId})`,
+          previousBalance: settledBalance,
+          newBalance: nextBalance,
+          balanceAfter: nextBalance,
+        });
+
+        return { duplicate: false, record: { id: requestId, ...record } };
       });
-    } catch (err) {
+
+      return res.json({
+        ok: true,
+        duplicate: result.duplicate,
+        requestId: result.record.id,
+        status: (result.record as any).status || 'Pending',
+        record: result.record,
+        message: result.duplicate
+          ? `Redemption request ${result.record.id} was already recorded.`
+          : `Redemption request ${result.record.id} submitted safely with status Pending.`,
+      });
+    } catch (err: any) {
+      if (err?.code === 'INSUFFICIENT_BALANCE') {
+        return res.status(400).json({
+          error: 'INSUFFICIENT_BALANCE',
+          message: `Insufficient eligible CRT balance (${Number(err.available || 0).toFixed(2)} CRT available).`,
+        });
+      }
       return handleFirestoreAdminError(err, res);
     }
   });
@@ -4997,12 +5352,21 @@ export function createApiApp(): Express {
   app.get('/api/user/redemptions', requireAuth, async (req: AuthedRequest, res: Response) => {
     const uid = req.user!.uid;
     try {
-      const snap = await adminDb
-        .collection(`users/${uid}/redemptions`)
-        .orderBy('createdAt', 'desc')
-        .limit(20)
-        .get();
-      return res.json({ redemptions: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+      try {
+        const snap = await adminDb
+          .collection(`users/${uid}/redemptions`)
+          .orderBy('createdAt', 'desc')
+          .limit(25)
+          .get();
+        return res.json({ redemptions: snap.docs.map((d) => ({ id: d.id, ...d.data() })) });
+      } catch {
+        const fallbackSnap = await adminDb.collection(`users/${uid}/redemptions`).limit(50).get();
+        const rows = fallbackSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a: any, b: any) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+          .slice(0, 25);
+        return res.json({ redemptions: rows });
+      }
     } catch (err) {
       return handleFirestoreAdminError(err, res);
     }
@@ -5197,6 +5561,91 @@ export function createApiApp(): Express {
       });
       return res.json({ ok: true, config: updates });
     } catch (err) {
+      return handleFirestoreAdminError(err, res);
+    }
+  });
+
+  app.post('/api/admin/redemptions/update-status', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+    const targetUid = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+    const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+    const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 240) : '';
+
+    if (!targetUid || !requestId || !ALLOWED_REDEMPTION_STATUSES.has(nextStatus as RedemptionStatus)) {
+      return res.status(400).json({ error: 'INVALID_PARAMS', message: 'Valid userId, requestId, and status are required.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    try {
+      const outcome = await adminDb.runTransaction(async (tx) => {
+        const redemptionRef = adminDb.doc(`users/${targetUid}/redemptions/${requestId}`);
+        const snap = await tx.get(redemptionRef);
+        if (!snap.exists) {
+          const err = new Error('REDEMPTION_NOT_FOUND');
+          (err as any).code = 'REDEMPTION_NOT_FOUND';
+          throw err;
+        }
+        const data = snap.data()!;
+        const refundNeeded = nextStatus === 'Rejected' && !data.balanceRefunded;
+        const amountCrt = Number(data.amountCrt || 0);
+
+        if (refundNeeded && amountCrt > 0) {
+          const userRef = adminDb.doc(`users/${targetUid}`);
+          const userSnap = await tx.get(userRef);
+          if (userSnap.exists) {
+            const userData = userSnap.data()!;
+            const prevBalance = Number(userData.crtBalance || 0);
+            const nextBalance = addCrtExact(prevBalance, amountCrt);
+            tx.update(userRef, {
+              crtBalance: nextBalance,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            const refundLedgerRef = adminDb.doc(`users/${targetUid}/ledger/redeem_refund_${requestId}`);
+            tx.set(refundLedgerRef, {
+              transactionId: refundLedgerRef.id,
+              userId: targetUid,
+              eventType: 'reversal',
+              amount: amountCrt,
+              timestamp: nowIso,
+              sourceId: requestId,
+              status: 'approved',
+              description: `Refund for rejected redemption ${requestId}${note ? `: ${note}` : ''}`,
+              previousBalance: prevBalance,
+              newBalance: nextBalance,
+              balanceAfter: nextBalance,
+            });
+          }
+        }
+
+        const ledgerRef = adminDb.doc(`users/${targetUid}/ledger/redeem_${requestId}`);
+        tx.set(
+          ledgerRef,
+          {
+            status:
+              nextStatus === 'Completed' || nextStatus === 'Approved'
+                ? 'approved'
+                : nextStatus === 'Rejected'
+                ? 'rejected'
+                : 'pending',
+          },
+          { merge: true }
+        );
+
+        tx.update(redemptionRef, {
+          status: nextStatus,
+          ...(refundNeeded ? { balanceRefunded: true, refundedAt: nowIso } : {}),
+          ...(note ? { adminNote: note } : {}),
+          updatedAt: nowIso,
+        });
+
+        return { status: nextStatus, refunded: refundNeeded };
+      });
+
+      return res.json({ ok: true, requestId, ...outcome });
+    } catch (err: any) {
+      if (err?.code === 'REDEMPTION_NOT_FOUND') {
+        return res.status(404).json({ error: 'REDEMPTION_NOT_FOUND' });
+      }
       return handleFirestoreAdminError(err, res);
     }
   });
